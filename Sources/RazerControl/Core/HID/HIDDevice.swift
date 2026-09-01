@@ -40,6 +40,18 @@ final class RazerHIDDevice {
         self.interfaces = [ioDevice]
     }
 
+    /// Device type guessed from HID primary usages, used when the PID is not
+    /// in the device database. Mice also expose keyboard interfaces (hypershift,
+    /// media keys), so a mouse usage wins over a keyboard one.
+    var guessedType: RazerDeviceType {
+        let usages = interfaces.compactMap {
+            IOHIDDeviceGetProperty($0, kIOHIDPrimaryUsageKey as CFString) as? Int
+        }
+        if usages.contains(kHIDUsage_GD_Mouse) { return .mouse }
+        if usages.contains(kHIDUsage_GD_Keyboard) { return .keyboard }
+        return .accessory
+    }
+
     /// Add another interface for this same physical device
     func addInterface(_ ioDevice: IOHIDDevice) {
         interfaces.append(ioDevice)
@@ -210,6 +222,24 @@ final class RazerHIDDevice {
 
     func setBrightness(_ value: UInt8, led: RazerLED = .backlight, transactionId: UInt8) -> Bool {
         let packet = RazerPacket.setBrightness(led: led, value: value, transactionId: transactionId)
+        return sendPacket(packet) != nil
+    }
+
+    /// Light every zone of an addressable device by writing the matrix directly.
+    /// Per-LED effect commands reach the logo on some mice but not the scroll wheel;
+    /// the custom frame addresses both.
+    func setMatrixColors(_ colors: [(r: UInt8, g: UInt8, b: UInt8)], transactionId: UInt8) -> Bool {
+        guard !colors.isEmpty else { return false }
+        let rgb = colors.flatMap { [$0.r, $0.g, $0.b] }
+        let frame = RazerPacket.extendedMatrixFrame(
+            stopCol: UInt8(colors.count - 1), colors: rgb, transactionId: transactionId
+        )
+        guard sendPacket(frame) != nil else { return false }
+        return sendPacket(RazerPacket.extendedMatrixCustomMode(transactionId: transactionId)) != nil
+    }
+
+    func setDPI(_ dpi: UInt16, transactionId: UInt8) -> Bool {
+        let packet = RazerPacket.setDPI(x: dpi, y: dpi, transactionId: transactionId)
         return sendPacket(packet) != nil
     }
 

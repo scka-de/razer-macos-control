@@ -2,17 +2,34 @@ import SwiftUI
 
 enum PreviewDevice: String, CaseIterable {
     case keyboard = "Keyboard"
-    // Mouse RGB not supported on Pro Click V2 Vertical — removed for now
+    case mouse = "Mouse"
 }
 
 struct LightingView: View {
     @EnvironmentObject var deviceManager: DeviceManager
-    @State private var selectedEffect: LightingEffect = .static_
-    @State private var primaryColor: Color = .razerGreen
-    @State private var secondaryColor: Color = .blue
-    @State private var brightness: Double = 1.0
-    @State private var speed: Double = 0.5
-    @State private var direction: Int = 0
+    // Lighting settings live in DeviceManager so profiles can save and restore them
+    private var selectedEffect: LightingEffect {
+        LightingEffect(rawValue: deviceManager.lighting.effect) ?? .static_
+    }
+    private var primaryColor: Color { deviceManager.lighting.primaryColor.swiftUIColor }
+    private var secondaryColor: Color { deviceManager.lighting.secondaryColor.swiftUIColor }
+    private var brightness: Double { deviceManager.lighting.brightness }
+    private var speed: Double { deviceManager.lighting.speed }
+    private var direction: Int { deviceManager.lighting.waveDirection }
+
+    private var primaryColorBinding: Binding<Color> {
+        Binding(get: { primaryColor },
+                set: { deviceManager.lighting.primaryColor = CodableColor(from: $0) })
+    }
+    private var brightnessBinding: Binding<Double> {
+        Binding(get: { brightness }, set: { deviceManager.lighting.brightness = $0 })
+    }
+    private var speedBinding: Binding<Double> {
+        Binding(get: { speed }, set: { deviceManager.lighting.speed = $0 })
+    }
+    private var directionBinding: Binding<Int> {
+        Binding(get: { direction }, set: { deviceManager.lighting.waveDirection = $0 })
+    }
     @State private var selectedZone: LightingZone = .all
     @State private var hexColor: String = "#00FF00"
     @State private var animationPhase: Double = 0
@@ -42,7 +59,7 @@ struct LightingView: View {
 
                     // Reset: clear interface cache, undo macro mode, set green
                     Button {
-                        if let kb = deviceManager.selectedKeyboard {
+                        if let kb = deviceManager.selectedDevice {
                             // 1. Clear cached interface (may be stale after macro init)
                             kb.hidDevice.resetInterfaceCache()
 
@@ -59,7 +76,7 @@ struct LightingView: View {
 
                             // 3. Set static green
                             let ok = kb.setStaticColor(r: 0, g: 255, b: 0)
-                            applyStatus = ok ? "Reset!" : "Reset failed — try unplugging keyboard"
+                            applyStatus = ok ? "Reset!" : "Reset failed — try unplugging the device"
                             print("[Lighting] Reset: normal mode + green = \(ok)")
                         }
                     } label: {
@@ -110,7 +127,7 @@ struct LightingView: View {
 
     private var effectPreview: some View {
         VStack(alignment: .leading, spacing: 8) {
-            RazerSectionHeader("Preview", subtitle: "Keyboard")
+            RazerSectionHeader("Preview", subtitle: deviceManager.selectedDevice?.name ?? previewDevice.rawValue)
 
             ZStack {
                 RoundedRectangle(cornerRadius: 12)
@@ -122,22 +139,73 @@ struct LightingView: View {
                     )
                     .shadow(color: primaryColor.opacity(0.3), radius: 20)
 
-                // Keyboard silhouette
-                VStack(spacing: 3) {
-                    ForEach(0..<5, id: \.self) { row in
-                        HStack(spacing: 3) {
-                            ForEach(0..<(14 - (row == 4 ? 5 : 0)), id: \.self) { col in
-                                RoundedRectangle(cornerRadius: 2)
-                                    .fill(keyColor(row: row, col: col).opacity(brightness))
-                                    .frame(width: row == 4 && col == 3 ? 80 : 28, height: 18)
-                            }
-                        }
-                    }
+                if previewDevice == .mouse {
+                    mouseSilhouette
+                } else {
+                    keyboardSilhouette
                 }
-                .padding(20)
             }
         }
         .razerCard()
+        .onReceive(deviceManager.$selectedDevice) { device in
+            previewDevice = device?.type == .mouse ? .mouse : .keyboard
+        }
+        .onAppear {
+            previewDevice = deviceManager.selectedDevice?.type == .mouse ? .mouse : .keyboard
+        }
+    }
+
+    private var keyboardSilhouette: some View {
+        VStack(spacing: 3) {
+            ForEach(0..<5, id: \.self) { row in
+                HStack(spacing: 3) {
+                    ForEach(0..<(14 - (row == 4 ? 5 : 0)), id: \.self) { col in
+                        RoundedRectangle(cornerRadius: 2)
+                            .fill(keyColor(row: row, col: col).opacity(brightness))
+                            .frame(width: row == 4 && col == 3 ? 80 : 28, height: 18)
+                    }
+                }
+            }
+        }
+        .padding(20)
+    }
+
+    /// Top-down mouse body with the two lit zones: scroll wheel and logo
+    private var mouseSilhouette: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 42)
+                .fill(Color.razerSurfaceLight)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 42)
+                        .strokeBorder(Color.razerBorder, lineWidth: 1)
+                )
+                .frame(width: 84, height: 148)
+
+            // Split line between the two click buttons
+            Rectangle()
+                .fill(Color.razerBorder)
+                .frame(width: 1, height: 52)
+                .offset(y: -46)
+
+            VStack(spacing: 0) {
+                // Scroll wheel
+                Capsule()
+                    .fill(keyColor(row: 0, col: 0).opacity(brightness))
+                    .frame(width: 12, height: 24)
+                    .shadow(color: keyColor(row: 0, col: 0).opacity(brightness * 0.8), radius: 6)
+                    .padding(.top, 26)
+
+                Spacer()
+
+                // Logo
+                Circle()
+                    .fill(keyColor(row: 2, col: 6).opacity(brightness))
+                    .frame(width: 26, height: 26)
+                    .shadow(color: keyColor(row: 2, col: 6).opacity(brightness * 0.8), radius: 10)
+                    .padding(.bottom, 30)
+            }
+            .frame(height: 148)
+        }
     }
 
     private var previewGradient: some ShapeStyle {
@@ -183,7 +251,7 @@ struct LightingView: View {
                 ForEach(LightingEffect.allCases) { effect in
                     Button {
                         withAnimation(.easeOut(duration: 0.2)) {
-                            selectedEffect = effect
+                            deviceManager.lighting.effect = effect.rawValue
                         }
                     } label: {
                         VStack(spacing: 6) {
@@ -240,7 +308,7 @@ struct LightingView: View {
 
             // Primary color
             HStack(spacing: 12) {
-                ColorPicker("", selection: $primaryColor, supportsOpacity: false)
+                ColorPicker("", selection: primaryColorBinding, supportsOpacity: false)
                     .labelsHidden()
                     .frame(width: 40, height: 40)
 
@@ -278,7 +346,7 @@ struct LightingView: View {
             HStack(spacing: 6) {
                 ForEach(colorPresets, id: \.self) { color in
                     Button {
-                        withAnimation { primaryColor = color }
+                        withAnimation { deviceManager.lighting.primaryColor = CodableColor(from: color) }
                     } label: {
                         Circle()
                             .fill(color)
@@ -300,7 +368,7 @@ struct LightingView: View {
                 Image(systemName: "sun.min")
                     .font(.system(size: 12))
                     .foregroundColor(.razerTextTertiary)
-                Slider(value: $brightness, in: 0...1)
+                Slider(value: brightnessBinding, in: 0...1)
                     .tint(.razerGreen)
                 Image(systemName: "sun.max.fill")
                     .font(.system(size: 12))
@@ -330,7 +398,7 @@ struct LightingView: View {
                         .font(RazerFont.caption(11))
                         .foregroundColor(.razerTextTertiary)
                         .frame(width: 50, alignment: .leading)
-                    Slider(value: $speed, in: 0.1...1.0)
+                    Slider(value: speedBinding, in: 0.1...1.0)
                         .tint(.razerGreen)
                     Text(speedLabel)
                         .font(RazerFont.mono(11))
@@ -346,7 +414,7 @@ struct LightingView: View {
                         .foregroundColor(.razerTextTertiary)
                         .frame(width: 50, alignment: .leading)
 
-                    Picker("", selection: $direction) {
+                    Picker("", selection: directionBinding) {
                         Text("Left → Right").tag(0)
                         Text("Right → Left").tag(1)
                     }
@@ -417,37 +485,67 @@ struct LightingView: View {
 
     // MARK: - Apply to Real Device
 
+    /// Feature flag an effect needs, so an unsupported one says so instead of
+    /// silently doing nothing.
+    private func requiredFeature(_ effect: LightingEffect) -> RazerDeviceFeatures? {
+        switch effect {
+        case .static_, .reactive, .starlight: return .staticEffect
+        case .breathing: return .breathingEffect
+        case .wave:      return .waveEffect
+        case .spectrum:  return .spectrumEffect
+        case .off:       return nil
+        }
+    }
+
     private func applyEffectToDevice() {
-        guard let device = deviceManager.selectedKeyboard else {
-            applyStatus = "No keyboard connected"
+        guard let device = deviceManager.selectedDevice else {
+            applyStatus = "No device connected"
             return
         }
 
-        var success = false
+        if let feature = requiredFeature(selectedEffect), !device.info.features.contains(feature) {
+            applyStatus = "\(selectedEffect.rawValue.capitalized) not supported by \(device.name)"
+            return
+        }
 
-        // Apply brightness first
-        _ = device.setBrightness(brightness)
+        // Brightness is per zone: a scroll wheel left at zero stays dark whatever
+        // colour the effect sets.
+        for led in device.effectLEDs {
+            _ = device.setBrightness(brightness, led: led)
+        }
 
         // Convert UI speed (0.1-1.0) to USB speed (0xFF=slowest to 0x01=fastest)
         let usbSpeed = UInt8(max(1, min(255, Int((1.0 - speed) * 254) + 1)))
 
-        // Apply the selected effect
-        switch selectedEffect {
-        case .static_:
-            success = device.setStaticColor(primaryColor)
-        case .breathing:
-            success = device.setBreathingEffect(primaryColor)
-        case .wave:
-            success = device.setWaveEffect(
-                direction: direction == 0 ? .leftToRight : .rightToLeft,
-                speed: usbSpeed
-            )
-        case .spectrum:
-            success = device.setSpectrumEffect()
-        case .off:
-            success = device.setOff()
-        case .reactive, .starlight:
-            success = device.setStaticColor(primaryColor)
+        // Mice light several zones (logo, scroll wheel); keyboards report one.
+        // Count it applied if any zone accepted the command.
+        var success = false
+
+        for led in device.effectLEDs {
+            switch selectedEffect {
+            case .static_, .reactive, .starlight:
+                success = device.setStaticColor(primaryColor, led: led) || success
+            case .breathing:
+                success = device.setBreathingEffect(primaryColor, led: led) || success
+            case .wave:
+                success = device.setWaveEffect(
+                    direction: direction == 0 ? .leftToRight : .rightToLeft,
+                    speed: usbSpeed, led: led
+                ) || success
+            case .spectrum:
+                success = device.setSpectrumEffect(led: led) || success
+            case .off:
+                success = device.setOff(led: led) || success
+            }
+        }
+
+        // Some mice ignore per-zone commands and only take the matrix frame
+        if !success {
+            switch selectedEffect {
+            case .static_, .reactive, .starlight: success = device.setMatrixColor(primaryColor)
+            case .off:                            success = device.setMatrixColor(.black)
+            default:                              break
+            }
         }
 
         applyStatus = success ? "Applied!" : "Failed to apply"

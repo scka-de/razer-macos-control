@@ -35,6 +35,15 @@ struct DeviceDatabaseTests {
         #expect(device?.type == .mouse)
     }
 
+    @Test("DeathAdder V2 is in database")
+    func deathAdderV2() {
+        let device = DeviceDatabase.shared.lookup(pid: 0x0084)
+        #expect(device?.name == "DeathAdder V2")
+        #expect(device?.type == .mouse)
+        #expect(device?.dpiMax == 20000)
+        #expect(device?.buttonCount == 8)
+    }
+
     @Test("Unknown PID returns nil")
     func unknownPID() {
         let device = DeviceDatabase.shared.lookup(pid: 0xFFFF)

@@ -259,6 +259,16 @@ final class DeviceDatabase {
             dpiMax: 35000, buttons: 6
         ))
 
+        // DeathAdder V2 (wired)
+        register(RazerDeviceInfo(
+            pid: 0x0084, name: "DeathAdder V2", type: .mouse,
+            features: [.allEffects, .dpiControl, .brightnessCtrl, .onboardMemory],
+            proto: .extended, txId: 0x3F,
+            zones: [RazerDeviceZone(led: .logo, label: "Logo"),
+                    RazerDeviceZone(led: .scrollWheel, label: "Scroll Wheel")],
+            dpiMax: 20000, buttons: 8
+        ))
+
         // DeathAdder V3 Pro
         register(RazerDeviceInfo(
             pid: 0x00B7, name: "DeathAdder V3 Pro", type: .mouse,

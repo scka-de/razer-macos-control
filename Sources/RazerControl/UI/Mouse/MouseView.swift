@@ -8,6 +8,45 @@ struct MouseView: View {
     @State private var hoveredButton: MouseButton? = nil
     @State private var dpiStage: Double = 1600
     @State private var showMapperSheet = false
+    @State private var dpiFeedback: String?
+
+    /// Upper bound from the device database; falls back to a safe common max.
+    private var dpiMax: Int { deviceManager.selectedMouse?.info.dpiMax ?? 16000 }
+
+    private func applyDPI() {
+        guard let mouse = deviceManager.selectedMouse else {
+            dpiFeedback = "No mouse detected"
+            return
+        }
+        let ok = mouse.setDPI(Int(dpiStage))
+        dpiFeedback = ok ? "Applied \(Int(dpiStage)) DPI" : "Device refused DPI command"
+    }
+
+    private func mappingLabel(for button: MouseButton) -> String {
+        guard let action = deviceManager.mouseMappings[button.cgButtonNumber] else {
+            return button.defaultAction
+        }
+        switch action {
+        case .disabled: return "Disabled"
+        case .spaceSwitch(let dir):
+            switch dir {
+            case "next": return "Next Desktop"
+            case "previous": return "Previous Desktop"
+            default: return "Desktop \(dir)"
+            }
+        case .keystroke(let hid):
+            return KeyCodeMap.hidKeyName(hid)
+        case .shortcut(let mods, let hid):
+            var parts: [String] = []
+            if mods & 0x08 != 0 { parts.append("Ctrl") }
+            if mods & 0x04 != 0 { parts.append("Opt") }
+            if mods & 0x02 != 0 { parts.append("Shift") }
+            if mods & 0x01 != 0 { parts.append("Cmd") }
+            parts.append(KeyCodeMap.hidKeyName(hid))
+            return parts.joined(separator: "+")
+        default: return "Custom"
+        }
+    }
 
     var body: some View {
         ScrollView {
@@ -15,10 +54,10 @@ struct MouseView: View {
                 // Header
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Pro Click V2 Vertical Edition")
+                        Text(deviceManager.selectedMouse?.name ?? "No mouse detected")
                             .font(RazerFont.title(18))
                             .foregroundColor(.razerTextPrimary)
-                        Text("Vertical ergonomic mouse (71.7\u{00B0}). Click buttons to remap.")
+                        Text("Click buttons to remap.")
                             .font(RazerFont.body(12))
                             .foregroundColor(.razerTextSecondary)
                     }
@@ -208,9 +247,10 @@ struct MouseView: View {
                         .foregroundColor(.razerTextPrimary)
                         .frame(width: 110, alignment: .leading)
 
-                    Text(button.defaultAction)
+                    Text(mappingLabel(for: button))
                         .font(RazerFont.mono(11))
-                        .foregroundColor(.razerTextSecondary)
+                        .foregroundColor(deviceManager.mouseMappings[button.cgButtonNumber] == nil
+                                         ? .razerTextSecondary : .razerGreen)
 
                     Spacer()
 
@@ -237,7 +277,7 @@ struct MouseView: View {
 
     private var dpiPanel: some View {
         VStack(alignment: .leading, spacing: 10) {
-            RazerSectionHeader("DPI Settings", subtitle: "Focus Pro 35K sensor")
+            RazerSectionHeader("DPI Settings", subtitle: dpiFeedback ?? "Sensor resolution")
 
             HStack(spacing: 14) {
                 VStack(spacing: 2) {
@@ -252,12 +292,14 @@ struct MouseView: View {
                 .frame(width: 70)
 
                 VStack(spacing: 6) {
-                    Slider(value: $dpiStage, in: 100...35000, step: 50)
-                        .tint(.razerGreen)
+                    Slider(value: $dpiStage, in: 100...Double(dpiMax), step: 50) { editing in
+                        if !editing { applyDPI() }
+                    }
+                    .tint(.razerGreen)
                     HStack {
                         Text("100").font(RazerFont.caption(9)).foregroundColor(.razerTextTertiary)
                         Spacer()
-                        Text("35000").font(RazerFont.caption(9)).foregroundColor(.razerTextTertiary)
+                        Text("\(dpiMax)").font(RazerFont.caption(9)).foregroundColor(.razerTextTertiary)
                     }
                 }
             }
@@ -266,6 +308,7 @@ struct MouseView: View {
                 ForEach([400, 800, 1600, 3200, 6400], id: \.self) { dpi in
                     Button("\(dpi)") {
                         withAnimation { dpiStage = Double(dpi) }
+                        applyDPI()
                     }
                     .font(RazerFont.caption(10))
                     .foregroundColor(Int(dpiStage) == dpi ? .razerGreen : .razerTextSecondary)
@@ -287,6 +330,17 @@ struct MouseView: View {
 
 enum MouseButton: String, CaseIterable, Identifiable {
     case leftClick, rightClick, sideForward, sideBack, dpiButton
+
+    /// CGEvent button number used by MouseMapper
+    var cgButtonNumber: Int {
+        switch self {
+        case .leftClick: return 0
+        case .rightClick: return 1
+        case .sideForward: return 4   // Button 5 = Forward
+        case .sideBack: return 3      // Button 4 = Back
+        case .dpiButton: return 2     // Middle / DPI
+        }
+    }
 
     var id: String { rawValue }
 
@@ -406,11 +460,10 @@ struct MouseMapperSheet: View {
     @EnvironmentObject var deviceManager: DeviceManager
 
     @State private var actionMode: MouseActionMode = .spaceSwitch
-    @State private var useCtrl = false
-    @State private var useOpt = false
-    @State private var useShift = false
-    @State private var useCmd = false
-    @State private var selectedKey = "1"
+    @State private var recordedKey: UInt16?      // CGEvent virtual keycode
+    @State private var recordedMods: UInt8 = 0   // 0x01 Cmd, 0x02 Shift, 0x04 Opt, 0x08 Ctrl
+    @State private var isRecording = false
+    @State private var keyMonitor: Any?
     @State private var spaceDirection = "next"
     @State private var applyFeedback: String?
 
@@ -424,26 +477,13 @@ struct MouseMapperSheet: View {
             default: return "Desktop \(spaceDirection)"
             }
         case .shortcut:
-            var parts: [String] = []
-            if useCtrl { parts.append("Ctrl") }
-            if useOpt { parts.append("Opt") }
-            if useShift { parts.append("Shift") }
-            if useCmd { parts.append("Cmd") }
-            parts.append(selectedKey)
-            return parts.joined(separator: " + ")
+            guard let key = recordedKey else { return "Not recorded" }
+            return MouseMapperSheet.chordLabel(mods: recordedMods, cgKey: key)
         }
     }
 
     /// Map mouse button to CGEvent button number (for MouseMapper)
-    var cgButtonNumber: Int {
-        switch button {
-        case .leftClick: return 0
-        case .rightClick: return 1
-        case .sideForward: return 4   // Button 5 = Forward
-        case .sideBack: return 3      // Button 4 = Back
-        case .dpiButton: return 2     // Middle / DPI
-        }
-    }
+    var cgButtonNumber: Int { button.cgButtonNumber }
 
     var body: some View {
         VStack(spacing: 16) {
@@ -485,22 +525,36 @@ struct MouseMapperSheet: View {
 
             if actionMode == .shortcut {
                 VStack(alignment: .leading, spacing: 8) {
-                    RazerSectionHeader("Shortcut")
-                    HStack(spacing: 16) {
-                        Toggle("Ctrl", isOn: $useCtrl).toggleStyle(.checkbox)
-                        Toggle("Opt", isOn: $useOpt).toggleStyle(.checkbox)
-                        Toggle("Shift", isOn: $useShift).toggleStyle(.checkbox)
-                        Toggle("Cmd", isOn: $useCmd).toggleStyle(.checkbox)
-                    }
-                    .font(RazerFont.body(13))
-                    .foregroundColor(.razerTextPrimary)
+                    RazerSectionHeader("Shortcut", subtitle: "Recorded from the keyboard")
 
-                    Picker("Key:", selection: $selectedKey) {
-                        ForEach(KeyMapperSheet.keyChoices, id: \.0) { name, label in
-                            Text(label).tag(name)
+                    Button {
+                        isRecording ? stopRecording() : startRecording()
+                    } label: {
+                        HStack {
+                            Image(systemName: isRecording ? "record.circle" : "keyboard")
+                                .foregroundColor(isRecording ? .razerError : .razerGreen)
+                            Text(recordingLabel)
+                                .font(RazerFont.mono(13))
+                                .foregroundColor(recordedKey == nil && !isRecording
+                                                 ? .razerTextTertiary : .razerTextPrimary)
+                            Spacer()
+                            if recordedKey != nil && !isRecording {
+                                Text("Clear")
+                                    .font(RazerFont.caption(10))
+                                    .foregroundColor(.razerTextSecondary)
+                                    .onTapGesture { recordedKey = nil; recordedMods = 0 }
+                            }
                         }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 10)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6)
+                                .fill(Color.razerBg)
+                                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(
+                                    isRecording ? Color.razerError : Color.razerBorder, lineWidth: 1))
+                        )
                     }
-                    .pickerStyle(.menu)
+                    .buttonStyle(.plain)
                 }
                 .padding(.horizontal, 20)
             }
@@ -530,6 +584,12 @@ struct MouseMapperSheet: View {
             HStack {
                 Button("Cancel") { isPresented = false }.buttonStyle(.razerSecondary)
                 Spacer()
+                Button(deviceManager.mouseMapper.learnTarget == nil ? "Learn button" : "Press it now…") {
+                    deviceManager.mouseMapper.learnTarget = cgButtonNumber
+                    applyFeedback = "Press \(button.label) on the mouse"
+                }
+                .buttonStyle(.razerSecondary)
+                .disabled(deviceManager.mouseMapper.learnTarget != nil)
                 Button("Clear") {
                     deviceManager.mouseMapper.updateMappings([:])
                     applyFeedback = "Cleared"
@@ -540,6 +600,48 @@ struct MouseMapperSheet: View {
         .frame(width: 420, height: 440)
         .background(Color.razerSurface)
         .onAppear { loadCurrentMapping() }
+        .onDisappear { stopRecording() }
+        .onReceive(deviceManager.mouseMapper.$chordBindings.dropFirst()) { _ in
+            applyFeedback = "Button learned — Apply to bind the action"
+        }
+    }
+
+    private var recordingLabel: String {
+        if isRecording { return "Press the keys…" }
+        guard let key = recordedKey else { return "Click to record a shortcut" }
+        return MouseMapperSheet.chordLabel(mods: recordedMods, cgKey: key)
+    }
+
+    static func chordLabel(mods: UInt8, cgKey: UInt16) -> String {
+        var parts: [String] = []
+        if mods & 0x08 != 0 { parts.append("Ctrl") }
+        if mods & 0x04 != 0 { parts.append("Opt") }
+        if mods & 0x02 != 0 { parts.append("Shift") }
+        if mods & 0x01 != 0 { parts.append("Cmd") }
+        parts.append(KeyCodeMap.cgKeyName(cgKey))
+        return parts.joined(separator: " + ")
+    }
+
+    private func startRecording() {
+        isRecording = true
+        applyFeedback = nil
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { event in
+            var mods: UInt8 = 0
+            if event.modifierFlags.contains(.command) { mods |= 0x01 }
+            if event.modifierFlags.contains(.shift) { mods |= 0x02 }
+            if event.modifierFlags.contains(.option) { mods |= 0x04 }
+            if event.modifierFlags.contains(.control) { mods |= 0x08 }
+            recordedKey = event.keyCode
+            recordedMods = mods
+            stopRecording()
+            return nil   // swallow the keystroke while recording
+        }
+    }
+
+    private func stopRecording() {
+        isRecording = false
+        if let monitor = keyMonitor { NSEvent.removeMonitor(monitor) }
+        keyMonitor = nil
     }
 
     private func loadCurrentMapping() {
@@ -552,18 +654,12 @@ struct MouseMapperSheet: View {
             spaceDirection = dir
         case .keystroke(let hidKey):
             actionMode = .shortcut
-            if let cgKey = KeyCodeMap.hidToCG[hidKey] {
-                selectedKey = KeyCodeMap.cgKeyName(cgKey)
-            }
+            recordedKey = KeyCodeMap.hidToCG[hidKey]
+            recordedMods = 0
         case .shortcut(let mods, let hidKey):
             actionMode = .shortcut
-            if let cgKey = KeyCodeMap.hidToCG[hidKey] {
-                selectedKey = KeyCodeMap.cgKeyName(cgKey)
-            }
-            useCmd = (mods & 0x01) != 0
-            useShift = (mods & 0x02) != 0
-            useOpt = (mods & 0x04) != 0
-            useCtrl = (mods & 0x08) != 0
+            recordedKey = KeyCodeMap.hidToCG[hidKey]
+            recordedMods = mods
         default:
             break
         }
@@ -578,17 +674,16 @@ struct MouseMapperSheet: View {
         case .spaceSwitch:
             action = .spaceSwitch(spaceDirection)
         case .shortcut:
-            guard let cgKey = KeyMapperSheet.nameToCGKey[selectedKey] else {
-                applyFeedback = "Unknown key"
+            guard let cgKey = recordedKey else {
+                applyFeedback = "Record a shortcut first"
                 return
             }
-            let hidCode = KeyCodeMap.hidToCG.first(where: { $0.value == cgKey })?.key ?? 0
-            var modByte: UInt8 = 0
-            if useCmd { modByte |= 0x01 }
-            if useShift { modByte |= 0x02 }
-            if useOpt { modByte |= 0x04 }
-            if useCtrl { modByte |= 0x08 }
-            action = modByte > 0 ? .shortcut(modifiers: modByte, key: hidCode) : .keystroke(hidCode)
+            guard let hidCode = KeyCodeMap.hidToCG.first(where: { $0.value == cgKey })?.key else {
+                applyFeedback = "Key not supported"
+                return
+            }
+            action = recordedMods > 0 ? .shortcut(modifiers: recordedMods, key: hidCode)
+                                      : .keystroke(hidCode)
         }
 
         deviceManager.setMouseMapping(button: cgButtonNumber, action: action)

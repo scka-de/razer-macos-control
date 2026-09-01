@@ -39,6 +39,25 @@ mkdir -p "$APP_DIR/Contents/Resources"
 # Copy binary
 cp "$BINARY" "$APP_DIR/Contents/MacOS/${APP_NAME}"
 
+# App icon: build an .icns from Resources/AppIcon.png when present
+ICON_SRC="Resources/AppIcon.png"
+if [ -f "$ICON_SRC" ]; then
+    ICONSET="$(mktemp -d)/AppIcon.iconset"
+    mkdir -p "$ICONSET"
+
+    # Crop to a centred square first, so a non-square source is not stretched
+    SIDE=$(sips -g pixelWidth -g pixelHeight "$ICON_SRC" | awk '/pixel/ {print $2}' | sort -n | head -1)
+    SQUARE="$ICONSET/../square.png"
+    sips -c $SIDE $SIDE "$ICON_SRC" --out "$SQUARE" > /dev/null
+
+    for SIZE in 16 32 128 256 512; do
+        sips -z $SIZE $SIZE "$SQUARE" --out "$ICONSET/icon_${SIZE}x${SIZE}.png" > /dev/null
+        sips -z $((SIZE * 2)) $((SIZE * 2)) "$SQUARE" --out "$ICONSET/icon_${SIZE}x${SIZE}@2x.png" > /dev/null
+    done
+    iconutil -c icns "$ICONSET" -o "$APP_DIR/Contents/Resources/AppIcon.icns"
+    echo "Icon: AppIcon.icns"
+fi
+
 # Create Info.plist
 cat > "$APP_DIR/Contents/Info.plist" << PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -49,6 +68,8 @@ cat > "$APP_DIR/Contents/Info.plist" << PLIST
     <string>en</string>
     <key>CFBundleExecutable</key>
     <string>${APP_NAME}</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
     <key>CFBundleIdentifier</key>
     <string>${BUNDLE_ID}</string>
     <key>CFBundleInfoDictionaryVersion</key>
@@ -77,7 +98,12 @@ PLIST
 
 # Ad-hoc sign
 echo "=== Signing ==="
-codesign --force --deep --sign - "$APP_DIR"
+# Sign with a stable identity if one exists. Ad-hoc signatures change identity on
+# every build, so macOS drops the Accessibility/Input Monitoring grants each time.
+SIGN_ID="${SIGN_ID:-RazerControl Dev}"
+security find-identity -v -p codesigning | grep -q "$SIGN_ID" || SIGN_ID="-"
+echo "Identity: $SIGN_ID"
+codesign --force --deep --sign "$SIGN_ID" "$APP_DIR"
 
 echo "=== Done ==="
 echo "App bundle: $APP_DIR"

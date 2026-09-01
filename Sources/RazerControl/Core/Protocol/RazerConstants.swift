@@ -34,6 +34,7 @@ enum RazerStatus: UInt8 {
 
 enum RazerCommandClass: UInt8 {
     case device = 0x00          // Device info, driver mode
+    case mouse = 0x04           // Mouse settings: DPI, poll rate
     case standard = 0x03        // Standard lighting effects + per-key matrix
     case extended = 0x0F        // Extended lighting protocol (newer devices)
 }
@@ -50,6 +51,9 @@ enum RazerCmd {
     static let stdBrightness: UInt8 = 0x01
     static let stdEffect: UInt8 = 0x0A
     static let stdCustomFrame: UInt8 = 0x0B
+
+    // Mouse class (0x04)
+    static let mouseDPI: UInt8 = 0x05
 
     // Extended class (0x0F)
     static let extEffect: UInt8 = 0x02

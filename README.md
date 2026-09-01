@@ -36,13 +36,15 @@ Razer Synapse for Mac only supports Apple Silicon. This app fills the gap using 
 | Switch desktop on MacBook display | Not working | SkyLight API only works on external monitors in multi-monitor setups. Same limitation as yabai. |
 | Ctrl+Right/Left (Mission Control) | Not injectable | macOS blocks synthetic keyboard events for Mission Control. Needs DriverKit. |
 | Mouse RGB | Not supported | Pro Click V2 Vertical rejects most LED commands. |
-| .app bundle key remapping | Requires re-grant | Ad-hoc signed .app changes identity each build. Use `swift run` for development. |
+| .app bundle key remapping | Requires re-grant | Only with ad-hoc signing. Sign with a stable identity and the grants survive rebuilds. |
+| Side buttons programmed as shortcuts | Learn required | A mouse whose onboard memory maps side buttons to keyboard shortcuts never emits mouse button events. Use **Learn button** in the Mouse tab: the app binds the chord read from the device's own HID interface. |
 
 ## Supported Devices
 
 Primary test devices (hardware-verified):
 - **Razer BlackWidow V4 Pro** — RGB ✅, key remap ✅, firmware query ✅
 - **Razer Pro Click V2 Vertical Edition** — button remap ✅, desktop switching ✅
+- **Razer DeathAdder V2** (PID `0x0084`) — DPI ✅, RGB ✅ (logo + scroll wheel), button remap via device chords ✅ — verified on a MacBook (Apple Silicon, macOS 26)
 
 See [device database](Sources/RazerControl/Core/DeviceDB/) for all 39 supported devices.
 
@@ -80,13 +82,25 @@ swift Scripts/diagnose.swift
 
 | Feature | Permission | How to grant |
 |---------|-----------|-------------|
-| RGB Lighting | None | Works immediately |
 | Device Detection | None | Works immediately |
-| Key/Mouse Remapping | Accessibility | System Settings > Privacy > Accessibility |
-| DPI Settings | None | Works immediately |
+| RGB Lighting | Input Monitoring | System Settings > Privacy & Security > Input Monitoring |
+| DPI Settings | Input Monitoring | Same as above |
+| Key/Mouse Remapping | Accessibility | System Settings > Privacy & Security > Accessibility |
 
 When running via `swift run`, Accessibility permission is inherited from Terminal.
 When running as .app, grant permission to `RazerControl.app` in System Settings.
+
+`IOHIDManagerOpen` fails with `0xE00002E2` (`kIOReturnNotPermitted`) until Input
+Monitoring is granted: mice expose keyboard interfaces, so macOS gates the open
+behind that permission. Without it every protocol command (DPI, RGB, firmware
+query) silently goes nowhere — only the vendor-specific interface opens, and it
+never answers.
+
+`Scripts/build-app.sh` signs with the `RazerControl Dev` identity when one exists
+in the keychain, falling back to ad-hoc. Ad-hoc signatures change on every build,
+so macOS ties the TCC grants to a code directory hash that no longer matches and
+the permission silently stops working while still appearing enabled. A self-signed
+code-signing certificate keeps the designated requirement stable across rebuilds.
 
 ## Architecture
 
