@@ -1,6 +1,7 @@
 import Foundation
 import SwiftUI
 import Combine
+import os
 
 // MARK: - Connected Device (HID + Database info combined)
 
@@ -13,6 +14,7 @@ class ConnectedDevice: Identifiable, ObservableObject {
     @Published var macroKeysInitialized = false
     @Published var currentBrightness: Double = 1.0
     @Published var firmwareVersion: String?
+    @Published var currentDPI: Int = 1600
 
     var name: String { info.name }
     var type: RazerDeviceType { info.type }
@@ -49,10 +51,10 @@ class ConnectedDevice: Identifiable, ObservableObject {
         info.zones.first?.led ?? (type == .keyboard ? .backlight : .none)
     }
 
-    func setStaticColor(_ color: Color) -> Bool {
+    func setStaticColor(_ color: Color, led: RazerLED? = nil) -> Bool {
         let (r, g, b) = color.rgbBytes
         return hidDevice.setStaticColor(
-            r: r, g: g, b: b, led: defaultLED,
+            r: r, g: g, b: b, led: led ?? defaultLED,
             protocol: info.protocolVersion,
             transactionId: info.transactionId
         )
@@ -66,44 +68,74 @@ class ConnectedDevice: Identifiable, ObservableObject {
         )
     }
 
-    func setWaveEffect(direction: RazerWaveDirection = .leftToRight, speed: UInt8 = 0x60) -> Bool {
+    func setWaveEffect(direction: RazerWaveDirection = .leftToRight, speed: UInt8 = 0x60,
+                       led: RazerLED? = nil) -> Bool {
         hidDevice.setWaveEffect(
-            direction: direction, speed: speed, led: defaultLED,
+            direction: direction, speed: speed, led: led ?? defaultLED,
             protocol: info.protocolVersion,
             transactionId: info.transactionId
         )
     }
 
-    func setSpectrumEffect() -> Bool {
+    func setSpectrumEffect(led: RazerLED? = nil) -> Bool {
         hidDevice.setSpectrumEffect(
-            led: defaultLED,
+            led: led ?? defaultLED,
             protocol: info.protocolVersion,
             transactionId: info.transactionId
         )
     }
 
-    func setBreathingEffect(_ color: Color) -> Bool {
+    func setBreathingEffect(_ color: Color, led: RazerLED? = nil) -> Bool {
         let (r, g, b) = color.rgbBytes
         return hidDevice.setBreathingEffect(
-            r: r, g: g, b: b, led: defaultLED,
+            r: r, g: g, b: b, led: led ?? defaultLED,
             protocol: info.protocolVersion,
             transactionId: info.transactionId
         )
     }
 
-    func setOff() -> Bool {
+    func setOff(led: RazerLED? = nil) -> Bool {
         hidDevice.setOff(
-            led: defaultLED,
+            led: led ?? defaultLED,
             protocol: info.protocolVersion,
             transactionId: info.transactionId
         )
     }
 
-    func setBrightness(_ value: Double) -> Bool {
+    func setBrightness(_ value: Double, led: RazerLED? = nil) -> Bool {
         let byte = UInt8(max(0, min(255, value * 255)))
-        let success = hidDevice.setBrightness(byte, led: defaultLED, transactionId: info.transactionId)
+        let success = hidDevice.setBrightness(byte, led: led ?? defaultLED, transactionId: info.transactionId)
         if success { currentBrightness = value }
         return success
+    }
+
+    // MARK: - DPI
+
+    @discardableResult
+    func setDPI(_ dpi: Int) -> Bool {
+        guard info.features.contains(.dpiControl) else { return false }
+        let clamped = UInt16(max(100, min(info.dpiMax ?? 1600, dpi)))
+        let success = hidDevice.setDPI(clamped, transactionId: info.transactionId)
+        if success { currentDPI = Int(clamped) }
+        print("[Device] setDPI \(clamped) -> \(success)")
+        return success
+    }
+
+    /// LEDs an effect should be sent to: every zone in the database, or the
+    /// single default LED for devices with no zone list.
+    var effectLEDs: [RazerLED] {
+        info.zones.isEmpty ? [defaultLED] : info.zones.map(\.led)
+    }
+
+    /// Paint every zone one colour through the matrix. Returns false when the
+    /// device has no zone list to address.
+    func setMatrixColor(_ color: Color) -> Bool {
+        guard info.zones.count > 1 else { return false }
+        let (r, g, b) = color.rgbBytes
+        return hidDevice.setMatrixColors(
+            Array(repeating: (r, g, b), count: info.zones.count),
+            transactionId: info.transactionId
+        )
     }
 
     func queryFirmware() {
@@ -127,6 +159,10 @@ class DeviceManager: ObservableObject {
     let keyMapper = KeyMapper()
     let mouseMapper = MouseMapper()
     let profileManager = ProfileManager()
+
+    /// Lighting settings currently shown in the UI. Held here, not in the view, so
+    /// profiles can capture and restore them.
+    @Published var lighting = LightingConfig()
 
     /// Active mouse button mappings: button number → action
     @Published var mouseMappings: [Int: KeyAction] = [:]
@@ -153,6 +189,7 @@ class DeviceManager: ObservableObject {
 
         // Load saved mappings
         loadMappings()
+        mouseMapper.loadChordBindings()
     }
 
     // MARK: - Scanning
@@ -187,7 +224,7 @@ class DeviceManager: ObservableObject {
                     let unknownInfo = RazerDeviceInfo(
                         pid: hidDevice.productId,
                         name: hidDevice.productName,
-                        type: .keyboard, // guess
+                        type: hidDevice.guessedType,
                         features: [.staticEffect, .brightnessCtrl],
                         proto: .standard,
                         txId: RazerTransactionID.standard.rawValue
@@ -293,6 +330,7 @@ class DeviceManager: ObservableObject {
     }
 
     func startMouseRemapping() {
+        mouseLog.notice("startMouseRemapping: \(self.mouseMappings.count) mappings, AX trusted \(AXIsProcessTrusted())")
         guard !mouseMappings.isEmpty else { return }
 
         if !AXIsProcessTrusted() {
@@ -314,6 +352,37 @@ class DeviceManager: ObservableObject {
     func stopMouseRemapping() {
         mouseMapper.stop()
         isMouseRemappingActive = false
+    }
+
+    // MARK: - Profiles
+
+    /// Snapshot of everything the app currently drives on this device
+    func captureProfile(named name: String, for device: ConnectedDevice) -> DeviceProfile {
+        var profile = profileManager.createProfile(name: name, for: device)
+        profile.lighting = lighting
+        profile.keyMappings = keyMappings
+        profile.mouseMappings = mouseMappings
+        profile.chordBindings = mouseMapper.chordBindings
+        profile.dpi = device.currentDPI
+        profileManager.updateProfile(profile)
+        return profile
+    }
+
+    func applyProfile(_ profile: DeviceProfile, to device: ConnectedDevice) {
+        lighting = profile.lighting
+        profileManager.applyLighting(from: profile, to: device)
+
+        keyMappings = profile.keyMappings
+        mouseMappings = profile.mouseMappings ?? [:]
+        mouseMapper.replaceChordBindings(profile.chordBindings ?? [:])
+        saveMappings()
+
+        stopMouseRemapping()
+        if !mouseMappings.isEmpty { startMouseRemapping() }
+
+        if let dpi = profile.dpi { device.setDPI(dpi) }
+
+        profileManager.activeProfileId = profile.id
     }
 
     // MARK: - Persistence

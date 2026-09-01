@@ -21,6 +21,11 @@ struct DeviceProfile: Codable, Identifiable {
     var dpiStages: [Int]
     var activeDPIStage: Int
 
+    // Optional so profiles written before these existed still decode
+    var mouseMappings: [Int: KeyAction]?
+    var chordBindings: [UInt16: Int]?
+    var dpi: Int?
+
     init(name: String = "Default", devicePID: UInt16, deviceSerial: String = "") {
         self.id = UUID()
         self.name = name

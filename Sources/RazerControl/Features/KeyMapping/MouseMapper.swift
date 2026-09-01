@@ -1,6 +1,10 @@
 import Foundation
 import CoreGraphics
 import AppKit
+import os
+
+/// Queryable from the terminal: log show --predicate 'subsystem == "com.razercontrol.app"'
+let mouseLog = Logger(subsystem: "com.razercontrol.app", category: "mouse")
 
 // MARK: - Mouse Button Mapper
 //
@@ -22,6 +26,71 @@ final class MouseMapper: ObservableObject {
 
     private static var sharedInstance: MouseMapper?
 
+    // MARK: - Device Chords
+    //
+    // A mouse whose side buttons are programmed as keyboard shortcuts sends those
+    // chords on its own HID keyboard interface. Binding a button slot to the chord
+    // that device emits identifies the physical button without touching what it is
+    // programmed to send — and a chord typed on the real keyboard never matches,
+    // because it never arrives through the mouse.
+
+    private static let chordBindingsKey = "RazerChordBindings"
+
+    /// chord (modifier << 8 | HID keycode) → CGEvent button number
+    @Published private(set) var chordBindings: [UInt16: Int] = [:]
+
+    /// Button slot waiting to learn the next chord coming from the device
+    @Published var learnTarget: Int?
+
+    private var lastChord: (value: UInt16, time: CFAbsoluteTime)?
+
+    /// How long a keystroke may follow its HID report and still be suppressed
+    private static let suppressWindow: CFTimeInterval = 0.3
+
+    static func deviceChord(_ chord: UInt16) {
+        MainActor.assumeIsolated { sharedInstance?.handleDeviceChord(chord) }
+    }
+
+    private func handleDeviceChord(_ chord: UInt16) {
+        lastChord = (chord, CFAbsoluteTimeGetCurrent())
+
+        if let slot = learnTarget {
+            chordBindings[chord] = slot
+            learnTarget = nil
+            saveChordBindings()
+            mouseLog.notice("learned chord 0x\(String(chord, radix: 16), privacy: .public) for button \(slot, privacy: .public)")
+            return
+        }
+
+        guard let slot = chordBindings[chord], let action = mappings[Int64(slot)] else { return }
+        MouseMapper.perform(action, isDown: true, mapper: self)
+    }
+
+    /// True when this keystroke is the one the mouse just sent, so the tap drops it
+    private func isDeviceEcho(_ event: CGEvent) -> Bool {
+        guard let last = lastChord, chordBindings[last.value] != nil,
+              CFAbsoluteTimeGetCurrent() - last.time < Self.suppressWindow else { return false }
+
+        let cgKey = UInt16(event.getIntegerValueField(.keyboardEventKeycode))
+        guard let hidKey = KeyCodeMap.hidToCG.first(where: { $0.value == cgKey })?.key else { return false }
+        return UInt8(last.value & 0xFF) == hidKey
+    }
+
+    func replaceChordBindings(_ bindings: [UInt16: Int]) {
+        chordBindings = bindings
+        saveChordBindings()
+    }
+
+    func loadChordBindings() {
+        guard let raw = UserDefaults.standard.dictionary(forKey: Self.chordBindingsKey) as? [String: Int] else { return }
+        chordBindings = Dictionary(uniqueKeysWithValues: raw.compactMap { k, v in UInt16(k).map { ($0, v) } })
+    }
+
+    private func saveChordBindings() {
+        let raw = Dictionary(uniqueKeysWithValues: chordBindings.map { (String($0.key), $0.value) })
+        UserDefaults.standard.set(raw, forKey: Self.chordBindingsKey)
+    }
+
     // MARK: - Start / Stop
 
     func start(with mappings: [Int: KeyAction]) {
@@ -37,7 +106,9 @@ final class MouseMapper: ObservableObject {
         // Listen for other mouse button events (side buttons are "otherMouse")
         let eventMask: CGEventMask =
             (1 << CGEventType.otherMouseDown.rawValue) |
-            (1 << CGEventType.otherMouseUp.rawValue)
+            (1 << CGEventType.otherMouseUp.rawValue) |
+            (1 << CGEventType.keyDown.rawValue) |
+            (1 << CGEventType.keyUp.rawValue)
 
         guard let tap = CGEvent.tapCreate(
             tap: .cghidEventTap,
@@ -48,6 +119,7 @@ final class MouseMapper: ObservableObject {
             userInfo: nil
         ) else {
             error = "Failed to create mouse event tap. Grant Accessibility permission."
+            mouseLog.error("tapCreate failed — Accessibility missing?")
             return
         }
 
@@ -61,7 +133,7 @@ final class MouseMapper: ObservableObject {
         CGEvent.tapEnable(tap: tap, enable: true)
         isActive = true
         error = nil
-        print("[MouseMapper] Started with \(self.mappings.count) mappings")
+        mouseLog.notice("tap active, \(self.mappings.count) mappings: \(self.mappings.keys.map(String.init).joined(separator: ","))")
     }
 
     func stop() {
@@ -102,20 +174,29 @@ final class MouseMapper: ObservableObject {
             return Unmanaged.passRetained(event)
         }
 
-        // Get button number: 0=left, 1=right, 2=middle, 3=button4(back), 4=button5(forward)
-        let buttonNumber = event.getIntegerValueField(.mouseEventButtonNumber)
+        // Keystrokes are tapped only to swallow the chord the mouse itself sent;
+        // the same chord typed on a keyboard passes through untouched.
+        if type == .keyDown || type == .keyUp {
+            return mapper.isDeviceEcho(event) ? nil : Unmanaged.passRetained(event)
+        }
 
-        NSLog("[MouseMapper] Event type=%d btn=%d mappings=%@", type.rawValue, buttonNumber,
-              mapper.mappings.keys.map { String($0) }.joined(separator: ","))
+        // Button number: 0=left, 1=right, 2=middle, 3=button4(back), 4=button5(forward)
+        let buttonNumber = event.getIntegerValueField(.mouseEventButtonNumber)
+        let isDown = (type == .otherMouseDown)
+
+        mouseLog.notice("button=\(buttonNumber, privacy: .public) down=\(isDown, privacy: .public) mapped=\(mapper.mappings[buttonNumber] != nil, privacy: .public)")
 
         guard let action = mapper.mappings[buttonNumber] else {
             return Unmanaged.passRetained(event) // no mapping, pass through
         }
 
-        NSLog("[MouseMapper] Matched btn=%d → action", buttonNumber)
+        MouseMapper.perform(action, isDown: isDown, mapper: mapper)
+        return nil
+    }
 
-        let isDown = (type == .otherMouseDown)
+    // MARK: - Action Execution
 
+    static func perform(_ action: KeyAction, isDown: Bool, mapper: MouseMapper) {
         switch action {
         case .keystroke(let key):
             if let cgKey = KeyCodeMap.hidToCG[key] {
@@ -124,7 +205,7 @@ final class MouseMapper: ObservableObject {
                     keyEvent.post(tap: .cgSessionEventTap)
                 }
             }
-            return nil
+            break
 
         case .shortcut(let modifiers, let key):
             if isDown, let cgKey = KeyCodeMap.hidToCG[key] {
@@ -149,7 +230,7 @@ final class MouseMapper: ObservableObject {
                     up.post(tap: .cgSessionEventTap)
                 }
             }
-            return nil
+            break
 
         case .launchApp(let bundleId):
             if isDown {
@@ -159,13 +240,13 @@ final class MouseMapper: ObservableObject {
                                                         launchIdentifier: nil)
                 }
             }
-            return nil
+            break
 
         case .mediaControl(let control):
             if isDown {
                 mapper.sendMediaKey(control)
             }
-            return nil
+            break
 
         case .macroSequence(let steps):
             if isDown {
@@ -179,7 +260,7 @@ final class MouseMapper: ObservableObject {
                     }
                 }
             }
-            return nil
+            break
 
         case .spaceSwitch(let direction):
             if isDown {
@@ -193,10 +274,10 @@ final class MouseMapper: ObservableObject {
                     }
                 }
             }
-            return nil
+            break
 
         case .disabled:
-            return nil
+            break
         }
     }
 

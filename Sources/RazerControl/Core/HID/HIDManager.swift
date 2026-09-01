@@ -2,6 +2,9 @@ import Foundation
 import IOKit
 import IOKit.hid
 import Combine
+import os
+
+let hidLog = Logger(subsystem: "com.razercontrol.app", category: "hid")
 
 // MARK: - HID Manager
 
@@ -14,6 +17,7 @@ final class RazerHIDManager: ObservableObject {
     @Published var lastError: String?
 
     private var hidManager: IOHIDManager?
+    private var reportBuffers: [UnsafeMutablePointer<UInt8>] = []
     private var isRunning = false
 
     // MARK: - Start / Stop
@@ -47,10 +51,16 @@ final class RazerHIDManager: ObservableObject {
 
         IOHIDManagerScheduleWithRunLoop(manager, CFRunLoopGetMain(), CFRunLoopMode.defaultMode.rawValue)
 
+        // Not fatal: kIOReturnNotPermitted (0xE00002E2) means Input Monitoring was not
+        // granted. Mice expose keyboard interfaces, so macOS gates the open behind it.
+        // Matching callbacks still fire, so devices are still discovered — keep running
+        // and surface the error instead of leaving a half-started manager behind.
         let openResult = IOHIDManagerOpen(manager, IOOptionBits(kIOHIDOptionsTypeNone))
         if openResult != kIOReturnSuccess {
-            lastError = "Failed to open HID Manager: \(String(format: "0x%08X", openResult))"
-            return
+            lastError = openResult == kIOReturnNotPermitted
+                ? "Grant Input Monitoring in System Settings > Privacy & Security to control devices."
+                : "Failed to open HID Manager: \(String(format: "0x%08X", openResult))"
+            print("[RazerHID] Open failed: \(String(format: "0x%08X", openResult)) — \(lastError ?? "")")
         }
 
         isRunning = true
@@ -75,6 +85,8 @@ final class RazerHIDManager: ObservableObject {
         let usagePage = IOHIDDeviceGetProperty(ioDevice, kIOHIDPrimaryUsagePageKey as CFString) as? Int ?? 0
         let usage = IOHIDDeviceGetProperty(ioDevice, kIOHIDPrimaryUsageKey as CFString) as? Int ?? 0
 
+        watchInputReports(ioDevice, usagePage: usagePage, usage: usage)
+
         // Skip vendor-specific interfaces (UsagePage 0x0059) — they don't accept feature reports
         // Keep all Generic Desktop (0x0001) interfaces — we'll try them all when sending
         guard usagePage == 0x0001 else { return }
@@ -91,6 +103,32 @@ final class RazerHIDManager: ObservableObject {
         guard let device = RazerHIDDevice(ioDevice: ioDevice) else { return }
         connectedDevices.append(device)
         print("[RazerHID] Connected: \(device.productName) [UP:\(String(format: "0x%04X", usagePage)) U:\(String(format: "0x%04X", usage))]")
+    }
+
+    /// Mice with onboard shortcut programming send their side buttons as keystrokes
+    /// on their own keyboard interface. Reading those reports identifies the button
+    /// by the device it came from — the real keyboard cannot be confused with it,
+    /// whatever chord the mouse is currently programmed to send.
+    private func watchInputReports(_ ioDevice: IOHIDDevice, usagePage: Int, usage: Int) {
+        guard usagePage == 0x01, usage == 0x06 else { return }
+
+        let size = 64
+        let buffer = UnsafeMutablePointer<UInt8>.allocate(capacity: size)
+        buffer.initialize(repeating: 0, count: size)
+        reportBuffers.append(buffer)
+
+        IOHIDDeviceOpen(ioDevice, IOOptionBits(kIOHIDOptionsTypeNone))
+        IOHIDDeviceScheduleWithRunLoop(ioDevice, CFRunLoopGetMain(), CFRunLoopMode.defaultMode.rawValue)
+        IOHIDDeviceRegisterInputReportCallback(ioDevice, buffer, size, { _, _, _, _, _, report, length in
+            // Boot keyboard report: [modifiers, reserved, keycode, ...]
+            guard length >= 3 else { return }
+            let modifiers = report[0]
+            let keycode = report[2]
+            guard keycode != 0 else { return }   // key release
+            let chord = UInt16(modifiers) << 8 | UInt16(keycode)
+            hidLog.notice("device chord 0x\(String(chord, radix: 16), privacy: .public)")
+            DispatchQueue.main.async { MouseMapper.deviceChord(chord) }
+        }, nil)
     }
 
     private func deviceDisconnected(_ ioDevice: IOHIDDevice) {

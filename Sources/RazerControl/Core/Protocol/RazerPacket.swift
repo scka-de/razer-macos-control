@@ -284,6 +284,61 @@ extension RazerPacket {
         )
     }
 
+    // MARK: Extended Matrix (mice with addressable zones)
+
+    /// Write one row of the extended matrix. OpenRazer sends a fixed 0x47 data size
+    /// here regardless of how many LEDs are written.
+    static func extendedMatrixFrame(
+        row: UInt8 = 0, startCol: UInt8 = 0, stopCol: UInt8,
+        colors: [UInt8],
+        transactionId: UInt8 = RazerTransactionID.standard.rawValue
+    ) -> RazerPacket {
+        var packet = RazerPacket(
+            transactionId: transactionId,
+            commandClass: .extended,
+            commandId: RazerCmd.extMatrixFrame,
+            args: [0x00, 0x00, row, startCol, stopCol] + colors
+        )
+        packet.dataSize = 0x47
+        packet.updateCRC()
+        return packet
+    }
+
+    /// Activate the custom-frame effect so the matrix data above takes hold
+    static func extendedMatrixCustomMode(
+        transactionId: UInt8 = RazerTransactionID.standard.rawValue
+    ) -> RazerPacket {
+        var packet = RazerPacket(
+            transactionId: transactionId,
+            commandClass: .extended,
+            commandId: RazerCmd.extEffect,
+            args: [0x00, 0x00, 0x08]
+        )
+        packet.dataSize = 0x0C
+        packet.updateCRC()
+        return packet
+    }
+
+    // MARK: Mouse DPI
+
+    /// Set mouse DPI on both axes. OpenRazer sends NOSTORE for every mouse except a
+    /// short VARSTORE list (Naga family, Orochi 2013, Imperator, Mamba Elite, Atheris).
+    static func setDPI(
+        x: UInt16, y: UInt16,
+        storage: RazerLEDStorage = .noStore,
+        transactionId: UInt8 = RazerTransactionID.standard.rawValue
+    ) -> RazerPacket {
+        RazerPacket(
+            transactionId: transactionId,
+            commandClass: .mouse,
+            commandId: RazerCmd.mouseDPI,
+            args: [storage.rawValue,
+                   UInt8(x >> 8), UInt8(x & 0xFF),
+                   UInt8(y >> 8), UInt8(y & 0xFF),
+                   0x00, 0x00]
+        )
+    }
+
     // MARK: Per-Key Matrix (standard protocol)
 
     /// Send a row of RGB data for per-key lighting

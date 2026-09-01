@@ -25,6 +25,12 @@ struct MainView: View {
 
     let accessibilityTimer = Timer.publish(every: 2, on: .main, in: .common).autoconnect()
 
+    /// Leave a tab that no longer applies to the selected device
+    private func retreatFromUnavailableTab() {
+        guard !isAvailable(selectedTab) else { return }
+        selectedTab = AppTab.allCases.first(where: isAvailable) ?? .lighting
+    }
+
     var body: some View {
         HStack(spacing: 0) {
             sidebar.frame(width: 220)
@@ -37,7 +43,7 @@ struct MainView: View {
                     case .keyboard: KeyboardView()
                     case .mouse:    MouseView()
                     case .lighting: LightingView()
-                    case .profiles: PlaceholderTab(name: "Profiles", icon: "person.crop.circle")
+                    case .profiles: ProfilesView()
                     case .settings: PlaceholderTab(name: "Settings", icon: "gearshape")
                     }
                 }
@@ -46,6 +52,10 @@ struct MainView: View {
         }
         .background(Color.razerBg)
         .ignoresSafeArea()
+        .onReceive(deviceManager.$selectedDevice) { _ in
+            DispatchQueue.main.async { retreatFromUnavailableTab() }
+        }
+        .onAppear { retreatFromUnavailableTab() }
     }
 
     // MARK: - Sidebar
@@ -221,8 +231,20 @@ struct MainView: View {
         .menuStyle(.borderlessButton)
     }
 
+    /// The Keyboard and Mouse tabs only apply to a device of that kind; the rest
+    /// always apply. With no device selected nothing is restricted.
+    private func isAvailable(_ tab: AppTab) -> Bool {
+        guard let type = deviceManager.selectedDevice?.type else { return true }
+        switch tab {
+        case .keyboard: return type == .keyboard
+        case .mouse:    return type == .mouse
+        default:        return true
+        }
+    }
+
     private func sidebarItem(_ tab: AppTab) -> some View {
-        Button {
+        let available = isAvailable(tab)
+        return Button {
             withAnimation(.easeOut(duration: 0.2)) { selectedTab = tab }
         } label: {
             HStack(spacing: 10) {
@@ -240,6 +262,9 @@ struct MainView: View {
             .background(RoundedRectangle(cornerRadius: 8).fill(selectedTab == tab ? Color.razerGreenSubtle : Color.clear))
         }
         .buttonStyle(.plain)
+        .disabled(!available)
+        .opacity(available ? 1 : 0.35)
+        .help(available ? "" : "Not available for \(deviceManager.selectedDevice?.name ?? "this device")")
     }
 }
 
