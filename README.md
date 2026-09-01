@@ -44,7 +44,7 @@ Razer Synapse for Mac only supports Apple Silicon. This app fills the gap using 
 Primary test devices (hardware-verified):
 - **Razer BlackWidow V4 Pro** — RGB ✅, key remap ✅, firmware query ✅
 - **Razer Pro Click V2 Vertical Edition** — button remap ✅, desktop switching ✅
-- **Razer DeathAdder V2** (PID `0x0084`) — DPI ✅, logo RGB ✅, button remap via device chords ✅ — verified on a MacBook (Apple Silicon, macOS 26)
+- **Razer DeathAdder V2** (PID `0x0084`) — DPI ✅, RGB ✅ (logo + scroll wheel), button remap via device chords ✅ — verified on a MacBook (Apple Silicon, macOS 26)
 
 See [device database](Sources/RazerControl/Core/DeviceDB/) for all 39 supported devices.
 
