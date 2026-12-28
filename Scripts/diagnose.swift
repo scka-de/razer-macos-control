@@ -1,10 +1,8 @@
 #!/usr/bin/env swift
 
-// RazerControl Hardware Diagnostic
-// Run: swift Scripts/diagnose.swift
-//
-// Tests IOKit device discovery, USB communication, and permissions
-// without needing the full app. Connect your Razer device via USB first.
+// RazerControl hardware diagnostic. Inventory mode does not open HID devices
+// or send feature reports. Firmware probing is explicit and PID/transaction
+// scoped; this script never sends commands to change lighting or settings.
 
 import Foundation
 import IOKit
@@ -12,216 +10,323 @@ import IOKit.hid
 import CoreGraphics
 import ApplicationServices
 
-let RAZER_VENDOR_ID: Int = 0x1532
+let razerVendorID = 0x1532
+let reportSize = 90
 
-print("═══════════════════════════════════════════════")
-print("  RazerControl Hardware Diagnostic")
-print("═══════════════════════════════════════════════")
-print()
-
-// MARK: - Step 1: Find Razer devices
-
-print("1. Scanning for Razer USB devices...")
-print()
-
-let manager = IOHIDManagerCreate(kCFAllocatorDefault, IOOptionBits(kIOHIDOptionsTypeNone))
-let matchDict: [String: Any] = [kIOHIDVendorIDKey: RAZER_VENDOR_ID]
-IOHIDManagerSetDeviceMatching(manager, matchDict as CFDictionary)
-IOHIDManagerScheduleWithRunLoop(manager, CFRunLoopGetCurrent(), CFRunLoopMode.defaultMode.rawValue)
-
-let openResult = IOHIDManagerOpen(manager, IOOptionBits(kIOHIDOptionsTypeNone))
-guard openResult == kIOReturnSuccess else {
-    print("   ❌ Failed to open HID Manager: \(String(format: "0x%08X", openResult))")
-    print("   This usually means a permissions issue.")
-    exit(1)
+enum Mode: Equatable {
+    case inventory
+    case firmware(pid: Int, transactionID: UInt8)
+    case help
+    case selfTest
 }
 
-guard let deviceSet = IOHIDManagerCopyDevices(manager) as? Set<IOHIDDevice> else {
-    print("   ⚠️  No Razer devices found.")
-    print("   Make sure your device is connected via USB (not Bluetooth).")
-    exit(0)
+func parseHex(_ value: String, maximum: Int) -> Int? {
+    guard value.lowercased().hasPrefix("0x"),
+          let number = Int(value.dropFirst(2), radix: 16),
+          number > 0, number <= maximum else { return nil }
+    return number
 }
 
-print("   ✅ Found \(deviceSet.count) Razer USB interface(s)")
-print()
+func parseArguments(_ arguments: [String]) -> Mode? {
+    if arguments.isEmpty { return .inventory }
+    if arguments == ["--help"] || arguments == ["-h"] { return .help }
+    if arguments == ["--self-test"] { return .selfTest }
 
-// MARK: - Step 2: List devices
+    guard arguments.count == 3, arguments[0] == "--firmware",
+          let pid = parseHex(arguments[1], maximum: 0xFFFF),
+          let tx = parseHex(arguments[2], maximum: 0xFF) else { return nil }
+    return .firmware(pid: pid, transactionID: UInt8(tx))
+}
 
-print("2. Device details:")
-print()
+func printHelp() {
+    print("""
+    Usage:
+      swift Scripts/diagnose.swift
+          Inventory only: model, VID/PID, transport, HID usage and report sizes,
+          and permission preflight. Does not open devices or send reports.
+      swift Scripts/diagnose.swift --firmware 0xPID 0xTX
+          Explicitly query firmware on the selected USB PID's interfaces that
+          advertise a 90-byte or larger feature report. Use the transaction ID
+          for that model's firmware command, not the ID for lighting. Disconnect
+          other devices with the same PID and quit the app before probing.
+      swift Scripts/diagnose.swift --self-test
+          Run hardware-free parser and firmware packet tests.
+      swift Scripts/diagnose.swift --help
 
-var primaryDevice: IOHIDDevice? = nil
+    No serial numbers or raw input reports are collected. RGB is never changed.
+    """)
+}
 
-for device in deviceSet {
-    let vid = IOHIDDeviceGetProperty(device, kIOHIDVendorIDKey as CFString) as? Int ?? 0
-    let pid = IOHIDDeviceGetProperty(device, kIOHIDProductIDKey as CFString) as? Int ?? 0
-    let name = IOHIDDeviceGetProperty(device, kIOHIDProductKey as CFString) as? String ?? "Unknown"
-    let serial = IOHIDDeviceGetProperty(device, kIOHIDSerialNumberKey as CFString) as? String ?? ""
-    let usage = IOHIDDeviceGetProperty(device, kIOHIDPrimaryUsageKey as CFString) as? Int ?? 0
-    let usagePage = IOHIDDeviceGetProperty(device, kIOHIDPrimaryUsagePageKey as CFString) as? Int ?? 0
+func hex(_ number: Int?) -> String {
+    guard let number else { return "unknown" }
+    return String(format: "0x%04X", number)
+}
 
-    print("   Device: \(name)")
-    print("   VID: \(String(format: "0x%04X", vid))  PID: \(String(format: "0x%04X", pid))")
-    print("   Serial: \(serial.isEmpty ? "(none)" : serial)")
-    print("   Usage Page: \(String(format: "0x%04X", usagePage))  Usage: \(String(format: "0x%04X", usage))")
+func statusHex(_ result: IOReturn) -> String {
+    String(format: "0x%08X", UInt32(bitPattern: result))
+}
 
-    // Known device check
-    let knownDevices: [Int: String] = [
-        0x028D: "BlackWidow V4 Pro",
-        0x028E: "BlackWidow V4 75%",
-        0x028C: "BlackWidow V4",
-        0x00C7: "Pro Click V2 Vertical (Wired)",
-        0x00C8: "Pro Click V2 Vertical (Wireless)",
-    ]
-    if let known = knownDevices[pid] {
-        print("   ✅ Known device: \(known)")
-    } else {
-        print("   ⚠️  Unknown PID — may need to add to DeviceDatabase")
+func crc(_ report: [UInt8]) -> UInt8 {
+    report[2...87].reduce(0, ^)
+}
+
+// The standard firmware query is class 0x00, command 0x81, two argument
+// bytes. See OpenRazer driver/razerchromacommon.c and the device drivers.
+func firmwareRequest(transactionID: UInt8) -> [UInt8] {
+    var report = [UInt8](repeating: 0, count: reportSize)
+    report[1] = transactionID
+    report[5] = 2
+    report[7] = 0x81
+    report[88] = crc(report)
+    return report
+}
+
+enum FirmwareReply: Equatable, CustomStringConvertible {
+    case version(UInt8, UInt8)
+    case invalidLength(Int)
+    case mismatchedHeader
+    case invalidCRC
+    case status(UInt8)
+    case invalidPayloadSize(UInt8)
+
+    var description: String {
+        switch self {
+        case let .version(major, minor):
+            return "Firmware: v\(major).\(minor)"
+        case let .invalidLength(length):
+            return "Rejected response: expected 90 bytes, received \(length)"
+        case .mismatchedHeader:
+            return "Rejected response: transaction or command does not match request"
+        case .invalidCRC:
+            return "Rejected response: invalid CRC"
+        case let .status(status):
+            return "Firmware unavailable: device status \(String(format: "0x%02X", status))"
+        case let .invalidPayloadSize(size):
+            return "Rejected response: unexpected firmware payload size \(size)"
+        }
     }
-    print()
-
-    // Use the first device with generic desktop usage page for testing
-    if usagePage == 0x01 && (usage == 0x06 || usage == 0x02) {
-        primaryDevice = device
-    }
 }
 
-// MARK: - Step 3: Test each BlackWidow interface with firmware query
+func decodeFirmwareReply(_ response: [UInt8], length: Int, transactionID: UInt8) -> FirmwareReply {
+    guard length == reportSize, response.count >= reportSize else {
+        return .invalidLength(length)
+    }
+    guard response[1] == transactionID, response[6] == 0x00, response[7] == 0x81 else {
+        return .mismatchedHeader
+    }
+    guard response[88] == crc(response) else { return .invalidCRC }
+    guard response[0] == 0x02 else { return .status(response[0]) }
+    guard response[5] == 2 else { return .invalidPayloadSize(response[5]) }
+    return .version(response[8], response[9])
+}
 
-print("3. Testing firmware query on each BlackWidow V4 Pro interface...")
-print()
-
-let txIds: [(String, UInt8)] = [("0x1F (V4 KB)", 0x1F), ("0xFF (std)", 0xFF), ("0x3F (mouse)", 0x3F)]
-var foundFirmware = false
-
-for device in deviceSet {
-    let pid = IOHIDDeviceGetProperty(device, kIOHIDProductIDKey as CFString) as? Int ?? 0
-    let usage = IOHIDDeviceGetProperty(device, kIOHIDPrimaryUsageKey as CFString) as? Int ?? 0
-    let usagePage = IOHIDDeviceGetProperty(device, kIOHIDPrimaryUsagePageKey as CFString) as? Int ?? 0
-    let name = IOHIDDeviceGetProperty(device, kIOHIDProductKey as CFString) as? String ?? "?"
-
-    let openRes = IOHIDDeviceOpen(device, IOOptionBits(kIOHIDOptionsTypeNone))
-    guard openRes == kIOReturnSuccess else { continue }
-
-    for (txLabel, txId) in txIds {
-        var packet = [UInt8](repeating: 0, count: 90)
-        packet[1] = txId
-        packet[5] = 0x02
-        packet[6] = 0x00  // device class
-        packet[7] = 0x81  // get firmware version
-
-        var crc: UInt8 = 0
-        for i in 2...87 { crc ^= packet[i] }
-        packet[88] = crc
-
-        let sendRes = IOHIDDeviceSetReport(device, kIOHIDReportTypeFeature, 0, packet, 90)
-        guard sendRes == kIOReturnSuccess else { continue }
-
-        usleep(100_000)
-
-        var response = [UInt8](repeating: 0, count: 90)
-        var responseLen = 90
-        let readRes = IOHIDDeviceGetReport(device, kIOHIDReportTypeFeature, 0, &response, &responseLen)
-        guard readRes == kIOReturnSuccess else { continue }
-
-        let status = response[0]
-        if status == 0x02 {
-            let major = response[9]
-            let minor = response[10]
-            print("   ✅ \(name) [UP:\(String(format: "0x%04X", usagePage)) U:\(String(format: "0x%04X", usage))] txId=\(txLabel)")
-            print("      Firmware: v\(major).\(minor)")
-            foundFirmware = true
+func selfTest() -> Int32 {
+    var failures = 0
+    func expect(_ condition: Bool, _ label: String) {
+        if !condition {
+            print("FAIL: \(label)")
+            failures += 1
         }
     }
 
-    IOHIDDeviceClose(device, IOOptionBits(kIOHIDOptionsTypeNone))
+    expect(parseArguments([]) == .inventory, "default inventory")
+    expect(parseArguments(["--help"]) == .help, "help")
+    expect(parseArguments(["--self-test"]) == .selfTest, "self-test")
+    expect(parseArguments(["--firmware", "0x024E", "0xFF"]) == .firmware(pid: 0x024E, transactionID: 0xFF), "explicit firmware target")
+    expect(parseArguments(["--firmware"]) == nil, "missing target")
+    expect(parseArguments(["--firmware", "0x10000", "0xFF"]) == nil, "PID overflow")
+    expect(parseArguments(["--firmware", "0x024E", "0x100"]) == nil, "transaction overflow")
+    expect(parseArguments(["--firmware", "024E", "FF"]) == nil, "reject ambiguous number")
+    expect(parseArguments(["--rgb"]) == nil, "no RGB mode")
+    expect(parseArguments(["--firmware", "0x024E", "0xFF", "extra"]) == nil, "extra flag")
+
+    let request = firmwareRequest(transactionID: 0xFF)
+    expect(request.count == 90 && request[1] == 0xFF && request[5] == 2 &&
+           request[6] == 0 && request[7] == 0x81 && request[88] == 0x83, "firmware packet")
+    var reply = request
+    reply[0] = 2
+    reply[8] = 3
+    reply[9] = 17
+    reply[88] = crc(reply)
+    expect(decodeFirmwareReply(reply, length: 90, transactionID: 0xFF) == .version(3, 17), "decode major/minor")
+    expect(decodeFirmwareReply(reply, length: 9, transactionID: 0xFF) == .invalidLength(9), "reject short read")
+    expect(decodeFirmwareReply(Array(reply.prefix(9)), length: 90, transactionID: 0xFF) == .invalidLength(90), "reject truncated buffer")
+    expect(decodeFirmwareReply(reply, length: 90, transactionID: 0x1F) == .mismatchedHeader, "reject wrong transaction")
+    var invalid = reply
+    invalid[7] = 0x82
+    invalid[88] = crc(invalid)
+    expect(decodeFirmwareReply(invalid, length: 90, transactionID: 0xFF) == .mismatchedHeader, "reject unrelated command")
+    invalid = reply
+    invalid[88] ^= 0x01
+    expect(decodeFirmwareReply(invalid, length: 90, transactionID: 0xFF) == .invalidCRC, "reject corrupt CRC")
+    invalid = reply
+    invalid[0] = 0x05
+    expect(decodeFirmwareReply(invalid, length: 90, transactionID: 0xFF) == .status(0x05), "reject unsupported device status")
+    invalid = reply
+    invalid[5] = 1
+    invalid[88] = crc(invalid)
+    expect(decodeFirmwareReply(invalid, length: 90, transactionID: 0xFF) == .invalidPayloadSize(1), "reject incomplete firmware payload")
+
+    if failures == 0 { print("Diagnostic self-test: PASS (19 checks, no hardware access)") }
+    return failures == 0 ? 0 : 1
 }
 
-if !foundFirmware {
-    print("   ⚠️  No interface returned firmware version. This is normal for some interfaces.")
-    print("   The device still responds to SetReport/GetReport on most interfaces.")
+func intProperty(_ device: IOHIDDevice, _ key: String) -> Int? {
+    IOHIDDeviceGetProperty(device, key as CFString) as? Int
 }
 
-// MARK: - Step 4: Test RGB (static green) on BlackWidow
+func textProperty(_ device: IOHIDDevice, _ key: String) -> String {
+    guard let value = IOHIDDeviceGetProperty(device, key as CFString) as? String,
+          !value.isEmpty else { return "unknown" }
+    // Prevent device-supplied control characters from altering the report.
+    return value.unicodeScalars.map { CharacterSet.controlCharacters.contains($0) ? " " : String($0) }.joined()
+}
 
-print()
-print("4. Testing RGB command (static green) on BlackWidow V4 Pro...")
-print("   (Your keyboard should flash green briefly)")
-print()
+struct Interface {
+    let device: IOHIDDevice
+    let name: String
+    let vendorID: Int?
+    let productID: Int?
+    let transport: String
+    let usagePage: Int?
+    let usage: Int?
+    let maxInput: Int?
+    let maxOutput: Int?
+    let maxFeature: Int?
 
-for device in deviceSet {
-    let pid = IOHIDDeviceGetProperty(device, kIOHIDProductIDKey as CFString) as? Int ?? 0
-    guard pid == 0x028D else { continue }
+    init(device: IOHIDDevice) {
+        self.device = device
+        name = textProperty(device, kIOHIDProductKey)
+        vendorID = intProperty(device, kIOHIDVendorIDKey)
+        productID = intProperty(device, kIOHIDProductIDKey)
+        transport = textProperty(device, kIOHIDTransportKey)
+        usagePage = intProperty(device, kIOHIDPrimaryUsagePageKey)
+        usage = intProperty(device, kIOHIDPrimaryUsageKey)
+        maxInput = intProperty(device, kIOHIDMaxInputReportSizeKey)
+        maxOutput = intProperty(device, kIOHIDMaxOutputReportSizeKey)
+        maxFeature = intProperty(device, kIOHIDMaxFeatureReportSizeKey)
+    }
 
-    let usagePage = IOHIDDeviceGetProperty(device, kIOHIDPrimaryUsagePageKey as CFString) as? Int ?? 0
-    let usage = IOHIDDeviceGetProperty(device, kIOHIDPrimaryUsageKey as CFString) as? Int ?? 0
+    func reportSizeText(_ value: Int?) -> String {
+        value.map(String.init) ?? "unknown"
+    }
 
-    let openRes = IOHIDDeviceOpen(device, IOOptionBits(kIOHIDOptionsTypeNone))
-    guard openRes == kIOReturnSuccess else { continue }
+    func printDetails(index: Int) {
+        print("Interface \(index): \(name)")
+        print("  VID: \(hex(vendorID))  PID: \(hex(productID))  Transport: \(transport)")
+        print("  Usage page: \(hex(usagePage))  Usage: \(hex(usage))")
+        print("  Max report bytes: input=\(reportSizeText(maxInput)) output=\(reportSizeText(maxOutput)) feature=\(reportSizeText(maxFeature))")
+    }
 
-    // Extended static green: class=0x0F, cmd=0x02
-    for txId: UInt8 in [0x1F, 0xFF] {
-        var pkt = [UInt8](repeating: 0, count: 90)
-        pkt[1] = txId
-        pkt[5] = 0x09                // data size
-        pkt[6] = 0x0F                // extended class
-        pkt[7] = 0x02                // set effect
-        pkt[8] = 0x01                // variable store
-        pkt[9] = 0x05                // backlight LED
-        pkt[10] = 0x01               // static effect
-        pkt[11] = 0x00; pkt[12] = 0x00; pkt[13] = 0x01 // params
-        pkt[14] = 0x00               // R
-        pkt[15] = 0xFF               // G
-        pkt[16] = 0x00               // B
+    var sortKey: (Int, String, Int, Int) {
+        (productID ?? Int.max, name, usagePage ?? Int.max, usage ?? Int.max)
+    }
 
-        var crc2: UInt8 = 0
-        for i in 2...87 { crc2 ^= pkt[i] }
-        pkt[88] = crc2
+    func canProbe(pid: Int) -> Bool {
+        vendorID == razerVendorID && productID == pid &&
+            transport.caseInsensitiveCompare("USB") == .orderedSame && (maxFeature ?? 0) >= reportSize
+    }
+}
 
-        let res = IOHIDDeviceSetReport(device, kIOHIDReportTypeFeature, 0, pkt, 90)
-        if res == kIOReturnSuccess {
-            usleep(100_000)
-            var resp = [UInt8](repeating: 0, count: 90)
-            var respLen = 90
-            let rr = IOHIDDeviceGetReport(device, kIOHIDReportTypeFeature, 0, &resp, &respLen)
-            let st = resp[0]
-            print("   Interface [UP:\(String(format: "0x%04X", usagePage)) U:\(String(format: "0x%04X", usage))] txId=\(String(format: "0x%02X", txId)): send=OK read=\(rr == kIOReturnSuccess ? "OK" : "FAIL") status=\(String(format: "0x%02X", st))\(st == 0x02 ? " ✅ SUCCESS" : "")")
-            if st == 0x02 {
-                break // found working combo
-            }
+func probeFirmware(_ interface: Interface, transactionID: UInt8) -> Bool {
+    let options = IOOptionBits(kIOHIDOptionsTypeNone) // Never seize the device.
+    let openResult = IOHIDDeviceOpen(interface.device, options)
+    guard openResult == kIOReturnSuccess else {
+        print("  Open failed: \(statusHex(openResult)); no request sent.")
+        return false
+    }
+    defer {
+        let closeResult = IOHIDDeviceClose(interface.device, options)
+        if closeResult != kIOReturnSuccess {
+            print("  Close failed: \(statusHex(closeResult))")
         }
     }
 
-    IOHIDDeviceClose(device, IOOptionBits(kIOHIDOptionsTypeNone))
+    let packet = firmwareRequest(transactionID: transactionID)
+    let sendResult = IOHIDDeviceSetReport(interface.device, kIOHIDReportTypeFeature, 0, packet, packet.count)
+    guard sendResult == kIOReturnSuccess else {
+        print("  SetReport (firmware query) failed: \(statusHex(sendResult))")
+        return false
+    }
+    print("  SetReport (firmware query): OK")
+    usleep(100_000)
+
+    var response = [UInt8](repeating: 0, count: reportSize)
+    var length = reportSize
+    let readResult = IOHIDDeviceGetReport(interface.device, kIOHIDReportTypeFeature, 0, &response, &length)
+    guard readResult == kIOReturnSuccess else {
+        print("  GetReport failed: \(statusHex(readResult))")
+        return false
+    }
+    print("  GetReport: OK (\(length) bytes)")
+    let reply = decodeFirmwareReply(response, length: length, transactionID: transactionID)
+    print("  \(reply)")
+    if case .version = reply { return true }
+    return false
 }
 
-// MARK: - Step 5: Check permissions
+func runDiagnostic(mode: Mode) -> Int32 {
+    print("RazerControl hardware diagnostic")
+    print("macOS: \(ProcessInfo.processInfo.operatingSystemVersionString)")
+    print("Serial numbers omitted. No keyboard input or raw reports recorded.")
 
-print()
-print("5. Permission check...")
-print()
+    // Check permissions without requesting them or conflating them.
+    print("Accessibility for this process: \(AXIsProcessTrusted() ? "granted" : "not granted")")
+    if #available(macOS 10.15, *) {
+        print("Input Monitoring for this process: \(CGPreflightListenEventAccess() ? "granted" : "not granted")")
+    }
+    print("The .app and Terminal may have different permissions.")
 
-// Accessibility
-let axTrusted = AXIsProcessTrusted()
-print("   Accessibility: \(axTrusted ? "✅ Granted" : "❌ Not granted (needed for key remapping)")")
+    // Enumerate matched HID interfaces without opening the manager or devices.
+    let manager = IOHIDManagerCreate(kCFAllocatorDefault, IOOptionBits(kIOHIDOptionsTypeNone))
+    let matching: [String: Any] = [kIOHIDVendorIDKey: razerVendorID]
+    IOHIDManagerSetDeviceMatching(manager, matching as CFDictionary)
+    let devices = IOHIDManagerCopyDevices(manager) as? Set<IOHIDDevice> ?? []
+    let interfaces = devices.map(Interface.init).sorted { $0.sortKey < $1.sortKey }
+    print("\nFound \(interfaces.count) Razer HID interface(s) (not a physical-device count).")
+    for (index, interface) in interfaces.enumerated() {
+        interface.printDetails(index: index + 1)
+    }
+    if interfaces.isEmpty {
+        print("No matching interfaces enumerated. Connect via USB or USB dongle and retry; Bluetooth support is not established by this script.")
+    }
 
-// Input Monitoring
-if #available(macOS 10.15, *) {
-    let imAccess = CGPreflightListenEventAccess()
-    print("   Input Monitoring: \(imAccess ? "✅ Granted" : "❌ Not granted (needed for key capture)")")
+    guard case let .firmware(pid, transactionID) = mode else {
+        print("\nInventory only: no HID devices opened, no feature reports sent.")
+        print("Enumeration alone does not establish app/protocol support.")
+        print("Use --help for an explicit firmware query; test RGB manually in the app if desired.")
+        return 0
+    }
+
+    print("\nFirmware query for PID \(hex(pid)), transaction \(String(format: "0x%02X", transactionID)) (no lighting/settings changes).")
+    let candidates = interfaces.enumerated().filter { $0.element.canProbe(pid: pid) }
+    guard !candidates.isEmpty else {
+        print("No matching USB interface with an advertised feature report of at least 90 bytes; no request sent.")
+        return 1
+    }
+
+    var successes = 0
+    for (index, interface) in candidates {
+        print("Interface \(index + 1): \(interface.name)")
+        if probeFirmware(interface, transactionID: transactionID) {
+            successes += 1
+        }
+    }
+    print("Valid firmware responses: \(successes)/\(candidates.count) eligible interfaces.")
+    print("A failed response does not prove a device is unsupported. No RGB test was performed.")
+    return successes > 0 ? 0 : 1
 }
 
-print("   RGB Lighting: ✅ No permission needed")
-
-// Close
-IOHIDManagerClose(manager, IOOptionBits(kIOHIDOptionsTypeNone))
-
-print()
-print("═══════════════════════════════════════════════")
-print("  Diagnostic complete")
-print("═══════════════════════════════════════════════")
-print()
-print("Next steps:")
-print("  1. If device found → run:  swift run RazerControl")
-print("  2. If permissions missing → grant in System Settings")
-print("  3. If SetReport failed → open a GitHub issue with this output")
+guard let mode = parseArguments(Array(CommandLine.arguments.dropFirst())) else {
+    print("Invalid arguments. No HID operations performed.")
+    printHelp()
+    exit(2)
+}
+switch mode {
+case .help:
+    printHelp()
+case .selfTest:
+    exit(selfTest())
+case .inventory, .firmware:
+    exit(runDiagnostic(mode: mode))
+}
