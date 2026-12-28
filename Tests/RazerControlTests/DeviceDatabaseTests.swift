@@ -17,6 +17,28 @@ struct DeviceDatabaseTests {
         #expect(device?.hasRoller == true)
     }
 
+    @Test("BlackWidow V3 uses its actual PID and extended lighting protocol")
+    func blackwidowV3() {
+        let device = DeviceDatabase.shared.lookup(pid: 0x024E)
+        #expect(device?.name == "BlackWidow V3")
+        #expect(device?.type == .keyboard)
+        #expect(device?.protocolVersion == .extended)
+        #expect(device?.transactionId == 0x3F)
+        #expect(device?.matrixDims?.rows == 6)
+        #expect(device?.matrixDims?.cols == 22)
+    }
+
+    @Test("BlackWidow V3 Mini wired retains its own PID and layout")
+    func blackwidowV3MiniWired() {
+        let device = DeviceDatabase.shared.lookup(pid: 0x0258)
+        #expect(device?.name == "BlackWidow V3 Mini (Wired)")
+        #expect(device?.type == .keyboard)
+        #expect(device?.protocolVersion == .extended)
+        #expect(device?.transactionId == 0x1F)
+        #expect(device?.matrixDims?.rows == 5)
+        #expect(device?.matrixDims?.cols == 16)
+    }
+
     @Test("Pro Click V2 Vertical wired is in database")
     func proClickV2Wired() {
         let device = DeviceDatabase.shared.lookup(pid: 0x00C7)
