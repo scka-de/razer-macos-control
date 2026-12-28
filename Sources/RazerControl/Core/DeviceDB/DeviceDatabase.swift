@@ -76,9 +76,9 @@ final class DeviceDatabase {
 
         // BlackWidow V3
         register(RazerDeviceInfo(
-            pid: 0x0258, name: "BlackWidow V3", type: .keyboard,
+            pid: 0x024E, name: "BlackWidow V3", type: .keyboard,
             features: [.keyboardFull],
-            proto: .extended, txId: 0x1F,
+            proto: .extended, txId: 0x3F,
             zones: kbZones, matrix: (6, 22)
         ))
 
@@ -169,6 +169,14 @@ final class DeviceDatabase {
             features: [.keyboardFull, .wireless, .bluetooth],
             proto: .extended, txId: 0x1F,
             zones: kbZones, matrix: (6, 22)
+        ))
+
+        // BlackWidow V3 Mini HyperSpeed (wired)
+        register(RazerDeviceInfo(
+            pid: 0x0258, name: "BlackWidow V3 Mini (Wired)", type: .keyboard,
+            features: [.keyboardFull, .wireless, .bluetooth],
+            proto: .extended, txId: 0x1F,
+            zones: kbZones, matrix: (5, 16)
         ))
 
         // BlackWidow V3 Mini HyperSpeed
