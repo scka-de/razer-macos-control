@@ -70,14 +70,19 @@ final class RazerHIDManager: ObservableObject {
 
     // MARK: - Device Events
 
+    /// Admit Generic Desktop interfaces as before, plus the BlackWidow V3's
+    /// Consumer Control interface, which accepts Razer lighting feature reports.
+    /// Keep the additional usage scoped to the hardware verified in issue #13.
+    nonisolated static func acceptsInterface(pid: Int, usagePage: Int, usage: Int) -> Bool {
+        usagePage == 0x0001 || (pid == 0x024E && usagePage == 0x000C && usage == 0x0001)
+    }
+
     private func deviceConnected(_ ioDevice: IOHIDDevice) {
         guard let pid = IOHIDDeviceGetProperty(ioDevice, kIOHIDProductIDKey as CFString) as? Int else { return }
         let usagePage = IOHIDDeviceGetProperty(ioDevice, kIOHIDPrimaryUsagePageKey as CFString) as? Int ?? 0
         let usage = IOHIDDeviceGetProperty(ioDevice, kIOHIDPrimaryUsageKey as CFString) as? Int ?? 0
 
-        // Skip vendor-specific interfaces (UsagePage 0x0059) — they don't accept feature reports
-        // Keep all Generic Desktop (0x0001) interfaces — we'll try them all when sending
-        guard usagePage == 0x0001 else { return }
+        guard Self.acceptsInterface(pid: pid, usagePage: usagePage, usage: usage) else { return }
 
         // If we already have this PID, add the interface to existing device
         if let existing = connectedDevices.first(where: { $0.productId == UInt16(pid) }) {
