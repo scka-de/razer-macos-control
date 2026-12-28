@@ -1,0 +1,36 @@
+name: Verify safe diagnostic (temporary)
+
+on:
+  push:
+    branches:
+      - verify/share-safe-diagnostics
+
+permissions:
+  contents: read
+
+jobs:
+  diagnostic:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15-intel, macos-15]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - run: swift --version
+      - name: Hardware-free self-test
+        run: swift Scripts/diagnose.swift --self-test
+      - name: Help without HID access
+        run: swift Scripts/diagnose.swift --help
+      - name: Default inventory smoke (no hardware writes)
+        run: swift Scripts/diagnose.swift
+      - name: Reject invalid arguments
+        run: |
+          set +e
+          swift Scripts/diagnose.swift --firmware
+          code=$?
+          set -e
+          test "$code" -eq 2
