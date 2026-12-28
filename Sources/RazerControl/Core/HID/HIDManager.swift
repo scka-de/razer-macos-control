@@ -5,6 +5,16 @@ import Combine
 
 // MARK: - HID Manager
 
+/// The manager's system calls are injectable so lifecycle bookkeeping can be
+/// exercised without opening or listening to real HID devices in tests.
+struct HIDManagerOperations {
+    let create: () -> IOHIDManager?
+    let configure: (IOHIDManager, UnsafeMutableRawPointer) -> Void
+    let open: (IOHIDManager) -> IOReturn
+    let detach: (IOHIDManager) -> Void
+    let close: (IOHIDManager) -> Void
+}
+
 /// Discovers and monitors Razer USB devices using IOKit HID Manager.
 /// Collects ALL USB interfaces per physical device. The HIDDevice then
 /// tries each interface when sending commands.
@@ -15,57 +25,111 @@ final class RazerHIDManager: ObservableObject {
 
     private var hidManager: IOHIDManager?
     private var isRunning = false
+    private let operations: HIDManagerOperations
+
+    init(operations: HIDManagerOperations? = nil) {
+        self.operations = operations ?? Self.liveOperations
+    }
 
     // MARK: - Start / Stop
 
-    func start() {
-        guard !isRunning else { return }
+    /// Returns true only if all matched interfaces were opened successfully.
+    /// A failed global open can still enumerate individual devices; keep
+    /// that discovery active until the user retries or stops scanning.
+    @discardableResult
+    func start() -> Bool {
+        guard !isRunning else { return true }
 
-        hidManager = IOHIDManagerCreate(kCFAllocatorDefault, IOOptionBits(kIOHIDOptionsTypeNone))
+        // A previous open failure may have left discovery scheduled.
+        // Release that manager before retrying instead of replacing it.
+        stop()
+        lastError = nil
+
+        hidManager = operations.create()
         guard let manager = hidManager else {
             lastError = "Failed to create HID Manager"
-            return
+            return false
         }
 
-        // Match only Razer devices (vendor ID 0x1532)
-        let matchDict: [String: Any] = [kIOHIDVendorIDKey: RazerUSB.vendorId]
-        IOHIDManagerSetDeviceMatching(manager, matchDict as CFDictionary)
+        operations.configure(manager, Unmanaged.passUnretained(self).toOpaque())
 
-        let selfPtr = Unmanaged.passUnretained(self).toOpaque()
-
-        IOHIDManagerRegisterDeviceMatchingCallback(manager, { context, _, _, device in
-            guard let context else { return }
-            let mgr = Unmanaged<RazerHIDManager>.fromOpaque(context).takeUnretainedValue()
-            Task { @MainActor in mgr.deviceConnected(device) }
-        }, selfPtr)
-
-        IOHIDManagerRegisterDeviceRemovalCallback(manager, { context, _, _, device in
-            guard let context else { return }
-            let mgr = Unmanaged<RazerHIDManager>.fromOpaque(context).takeUnretainedValue()
-            Task { @MainActor in mgr.deviceDisconnected(device) }
-        }, selfPtr)
-
-        IOHIDManagerScheduleWithRunLoop(manager, CFRunLoopGetMain(), CFRunLoopMode.defaultMode.rawValue)
-
-        let openResult = IOHIDManagerOpen(manager, IOOptionBits(kIOHIDOptionsTypeNone))
-        if openResult != kIOReturnSuccess {
-            lastError = "Failed to open HID Manager: \(String(format: "0x%08X", openResult))"
-            return
+        let openResult = operations.open(manager)
+        if let message = Self.openErrorMessage(openResult) {
+            lastError = message
+            print("[RazerHID] \(message)")
+            // Do not assume every interface is inaccessible: RazerHIDDevice
+            // still opens individual interfaces for feature reports. Keep
+            // discovery as before, but make the open failure explicit.
+            return false
         }
 
         isRunning = true
         print("[RazerHID] Manager started, scanning for devices...")
+        return true
     }
 
     func stop() {
-        guard isRunning, let manager = hidManager else { return }
-        for device in connectedDevices { device.close() }
-        connectedDevices.removeAll()
-        IOHIDManagerUnscheduleFromRunLoop(manager, CFRunLoopGetMain(), CFRunLoopMode.defaultMode.rawValue)
-        IOHIDManagerClose(manager, IOOptionBits(kIOHIDOptionsTypeNone))
+        // Even when IOHIDManagerOpen failed, the manager was scheduled.
+        guard let manager = hidManager else { return }
         hidManager = nil
         isRunning = false
+
+        operations.detach(manager)
+        for device in connectedDevices { device.close() }
+        connectedDevices.removeAll()
+        operations.close(manager)
         print("[RazerHID] Manager stopped")
+    }
+
+    private static var liveOperations: HIDManagerOperations {
+        HIDManagerOperations(
+            create: { IOHIDManagerCreate(kCFAllocatorDefault, IOOptionBits(kIOHIDOptionsTypeNone)) },
+            configure: { manager, selfPtr in
+                // Match only Razer devices (vendor ID 0x1532)
+                let matchDict: [String: Any] = [kIOHIDVendorIDKey: RazerUSB.vendorId]
+                IOHIDManagerSetDeviceMatching(manager, matchDict as CFDictionary)
+
+                IOHIDManagerRegisterDeviceMatchingCallback(manager, { context, _, sender, device in
+                    guard let context, let sender else { return }
+                    let mgr = Unmanaged<RazerHIDManager>.fromOpaque(context).takeUnretainedValue()
+                    let source = Unmanaged<IOHIDManager>.fromOpaque(sender).takeUnretainedValue()
+                    Task { @MainActor in
+                        // Ignore discovery work queued by a manager before Rescan/Stop.
+                        guard mgr.hidManager === source else { return }
+                        mgr.deviceConnected(device)
+                    }
+                }, selfPtr)
+
+                IOHIDManagerRegisterDeviceRemovalCallback(manager, { context, _, sender, device in
+                    guard let context, let sender else { return }
+                    let mgr = Unmanaged<RazerHIDManager>.fromOpaque(context).takeUnretainedValue()
+                    let source = Unmanaged<IOHIDManager>.fromOpaque(sender).takeUnretainedValue()
+                    Task { @MainActor in
+                        guard mgr.hidManager === source else { return }
+                        mgr.deviceDisconnected(device)
+                    }
+                }, selfPtr)
+
+                IOHIDManagerScheduleWithRunLoop(manager, CFRunLoopGetMain(), CFRunLoopMode.defaultMode.rawValue)
+            },
+            open: { IOHIDManagerOpen($0, IOOptionBits(kIOHIDOptionsTypeNone)) },
+            detach: { manager in
+                IOHIDManagerRegisterDeviceMatchingCallback(manager, nil, nil)
+                IOHIDManagerRegisterDeviceRemovalCallback(manager, nil, nil)
+                IOHIDManagerUnscheduleFromRunLoop(manager, CFRunLoopGetMain(), CFRunLoopMode.defaultMode.rawValue)
+            },
+            close: { _ = IOHIDManagerClose($0, IOOptionBits(kIOHIDOptionsTypeNone)) }
+        )
+    }
+
+    nonisolated static func openErrorMessage(_ result: IOReturn) -> String? {
+        guard result != kIOReturnSuccess else { return nil }
+
+        let code = String(format: "0x%08X", UInt32(bitPattern: result))
+        if result == kIOReturnNotPermitted {
+            return "HID access denied (\(code)). Check Input Monitoring for the app or its launcher (e.g. Terminal), then restart and Rescan. Accessibility is separate."
+        }
+        return "Failed to open HID Manager: \(code)"
     }
 
     // MARK: - Device Events
@@ -127,7 +191,8 @@ final class RazerHIDManager: ObservableObject {
 
     deinit {
         if let manager = hidManager {
-            IOHIDManagerClose(manager, IOOptionBits(kIOHIDOptionsTypeNone))
+            operations.detach(manager)
+            operations.close(manager)
         }
     }
 }
