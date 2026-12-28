@@ -76,6 +76,28 @@ open dist/RazerControl.app
 swift Scripts/diagnose.swift
 ```
 
+By default, the script lists Razer HID interfaces (product name, VID/PID,
+transport, usage page/usage, and advertised report sizes) and checks the
+current process's Accessibility and Input Monitoring permissions. It does
+not open HID devices, send feature reports, or change lighting or settings.
+Serial numbers and raw keyboard input are omitted.
+
+For an optional firmware query, use a specific USB product ID and the
+transaction ID for its firmware command. For example, the standard OpenRazer
+keyboard firmware query uses `0xFF`:
+
+```bash
+swift Scripts/diagnose.swift --firmware 0x028D 0xFF
+```
+
+This opens only eligible USB interfaces for the specified PID and sends a
+firmware request; quit competing device-control apps and disconnect other
+devices with that PID first. A failed reply is not proof of incompatibility.
+The firmware query does not test RGB or other features. Test lighting
+manually in the app if you choose.
+
+See `swift Scripts/diagnose.swift --help` for details.
+
 ## Permissions
 
 | Feature | Permission | How to grant |
