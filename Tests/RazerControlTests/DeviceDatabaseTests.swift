@@ -57,6 +57,33 @@ struct DeviceDatabaseTests {
         #expect(device?.type == .mouse)
     }
 
+    @Test("DeathAdder V2 X HyperSpeed has its own USB receiver PID and specifications")
+    func deathAdderV2XHyperSpeed() {
+        let device = DeviceDatabase.shared.lookup(pid: 0x009C)
+        #expect(device?.name == "DeathAdder V2 X HyperSpeed")
+        #expect(device?.type == .mouse)
+        #expect(device?.protocolVersion == .extended)
+        #expect(device?.transactionId == 0x1F)
+        #expect(device?.dpiMax == 14000)
+        #expect(device?.buttonCount == 7)
+        #expect(device?.features == [.dpiControl, .wireless, .bluetooth])
+        #expect(device?.zones.isEmpty == true)
+    }
+
+    @Test("Basilisk V3 X HyperSpeed uses the upstream transaction ID")
+    func basiliskV3XHyperSpeed() {
+        let device = DeviceDatabase.shared.lookup(pid: 0x00B9)
+        #expect(device?.name == "Basilisk V3 X HyperSpeed")
+        #expect(device?.type == .mouse)
+        #expect(device?.protocolVersion == .extended)
+        #expect(device?.transactionId == 0x1F)
+        #expect(device?.dpiMax == 18000)
+        #expect(device?.buttonCount == 7)
+        // Do not expose unverified scroll-wheel RGB commands.
+        #expect(device?.features == [.dpiControl, .wireless, .bluetooth])
+        #expect(device?.zones.isEmpty == true)
+    }
+
     @Test("Unknown PID returns nil")
     func unknownPID() {
         let device = DeviceDatabase.shared.lookup(pid: 0xFFFF)
