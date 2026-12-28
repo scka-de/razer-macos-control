@@ -9,16 +9,26 @@ struct MouseView: View {
     @State private var dpiStage: Double = 1600
     @State private var showMapperSheet = false
 
+    /// Limit the incomplete-support presentation to the two requested PIDs.
+    /// Other models keep the existing UI and mapping behavior.
+    private var unverifiedMouse: ConnectedDevice? {
+        guard let mouse = deviceManager.selectedMouse,
+              mouse.pid == 0x009C || mouse.pid == 0x00B9 else { return nil }
+        return mouse
+    }
+
     var body: some View {
         ScrollView {
             VStack(spacing: 16) {
                 // Header
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Pro Click V2 Vertical Edition")
+                        Text(unverifiedMouse?.name ?? "Pro Click V2 Vertical Edition")
                             .font(RazerFont.title(18))
                             .foregroundColor(.razerTextPrimary)
-                        Text("Vertical ergonomic mouse (71.7\u{00B0}). Click buttons to remap.")
+                        Text(unverifiedMouse == nil
+                             ? "Vertical ergonomic mouse (71.7\u{00B0}). Click buttons to remap."
+                             : "Detected · macOS hardware support not yet verified")
                             .font(RazerFont.body(12))
                             .foregroundColor(.razerTextSecondary)
                     }
@@ -28,13 +38,34 @@ struct MouseView: View {
                 .padding(.top, 16)
 
                 HStack(alignment: .top, spacing: 20) {
-                    // Left: 3D-ish vertical mouse visualization
-                    verticalMouseVisualization
+                    if let mouse = unverifiedMouse {
+                        // These mice do not share the Pro Click's physical layout.
+                        VStack(spacing: 12) {
+                            Image(systemName: "computermouse")
+                                .font(.system(size: 72))
+                                .foregroundColor(.razerTextSecondary)
+                            Text("Model-specific layout not available")
+                                .font(RazerFont.caption(11))
+                                .foregroundColor(.razerTextTertiary)
+                        }
+                        .frame(width: 220, height: 280)
+                        .razerCard(padding: 16)
 
-                    // Right: Mappings + DPI
-                    VStack(spacing: 14) {
-                        buttonMappingsPanel
-                        dpiPanel
+                        VStack(alignment: .leading, spacing: 14) {
+                            buttonMappingsPanel
+                            Text("Mappings apply to macOS mouse events globally, not only this device. The DPI / AI entry maps middle click. Additional device-specific buttons are unverified.")
+                                .font(RazerFont.caption(11))
+                                .foregroundColor(.razerTextSecondary)
+                            unverifiedDpiPanel(mouse)
+                        }
+                    } else {
+                        // Preserve the existing UI for other models.
+                        verticalMouseVisualization
+
+                        VStack(spacing: 14) {
+                            buttonMappingsPanel
+                            dpiPanel
+                        }
                     }
                 }
                 .padding(.horizontal, 20)
@@ -234,6 +265,26 @@ struct MouseView: View {
     }
 
     // MARK: - DPI Panel
+
+    private func unverifiedDpiPanel(_ mouse: ConnectedDevice) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            RazerSectionHeader("DPI Settings", subtitle: "Hardware specifications only")
+            if let maximum = mouse.info.dpiMax {
+                Text("Maximum rated DPI: \(maximum)")
+                    .font(RazerFont.body(12))
+                    .foregroundColor(.razerTextPrimary)
+            }
+            Text("Reading or changing DPI is not implemented for this device.")
+                .font(RazerFont.body(12))
+                .foregroundColor(.razerTextSecondary)
+            Text(mouse.pid == 0x009C
+                 ? "This model has no RGB lighting."
+                 : "This model has scroll-wheel RGB; lighting control is not yet verified in this app.")
+                .font(RazerFont.caption(11))
+                .foregroundColor(.razerTextTertiary)
+        }
+        .razerCard()
+    }
 
     private var dpiPanel: some View {
         VStack(alignment: .leading, spacing: 10) {
