@@ -267,6 +267,16 @@ final class DeviceDatabase {
             dpiMax: 35000, buttons: 6
         ))
 
+        // DeathAdder V2 X HyperSpeed (USB receiver)
+        // Identification and hardware specifications from OpenRazer; DPI writes
+        // and model-specific controls still require validation on macOS hardware.
+        register(RazerDeviceInfo(
+            pid: 0x009C, name: "DeathAdder V2 X HyperSpeed", type: .mouse,
+            features: [.dpiControl, .wireless, .bluetooth],
+            proto: .extended, txId: 0x1F,
+            zones: [], dpiMax: 14000, buttons: 7
+        ))
+
         // DeathAdder V3 Pro
         register(RazerDeviceInfo(
             pid: 0x00B7, name: "DeathAdder V3 Pro", type: .mouse,
@@ -343,8 +353,8 @@ final class DeviceDatabase {
         register(RazerDeviceInfo(
             pid: 0x00B9, name: "Basilisk V3 X HyperSpeed", type: .mouse,
             features: [.dpiControl, .wireless, .bluetooth],
-            proto: .extended, txId: 0x3F,
-            zones: [], dpiMax: 18000, buttons: 6
+            proto: .extended, txId: 0x1F,
+            zones: [], dpiMax: 18000, buttons: 7
         ))
 
         // Cobra Pro
