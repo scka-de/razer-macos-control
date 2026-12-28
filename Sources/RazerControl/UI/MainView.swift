@@ -142,7 +142,8 @@ struct MainView: View {
                     Text(err)
                         .font(RazerFont.caption(9))
                         .foregroundColor(.razerError)
-                        .lineLimit(3)
+                        .lineLimit(4)
+                        .help(err)
                         .padding(.horizontal, 16)
                 }
 

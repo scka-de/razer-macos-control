@@ -18,7 +18,7 @@ Razer Synapse for Mac only supports Apple Silicon. This app fills the gap using 
 ## Features
 
 ### Working
-- **RGB Lighting** — Static, Breathing, Spectrum, Wave (with speed control), Off. No permissions required.
+- **RGB Lighting** — Static, Breathing, Spectrum, Wave (with speed control), Off. Does not require Accessibility.
 - **Key Remapping** — Remap any standard key to shortcuts (Cmd+W, Cmd+T, etc), keystrokes, or disable.
 - **Mouse Button Remapping** — Remap side buttons to shortcuts or desktop switching.
 - **Desktop Switching** — Mouse buttons can switch macOS Spaces via private SkyLight API (external monitor).
@@ -102,13 +102,15 @@ See `swift Scripts/diagnose.swift --help` for details.
 
 | Feature | Permission | How to grant |
 |---------|-----------|-------------|
-| RGB Lighting | None | Works immediately |
-| Device Detection | None | Works immediately |
+| RGB Lighting | No Accessibility required | Operating system and device HID access restrictions may still apply |
+| Device Detection | Usually none | See HID access-denied troubleshooting below |
 | Key/Mouse Remapping | Accessibility | System Settings > Privacy > Accessibility |
 | DPI Settings | None | Works immediately |
 
 When running via `swift run`, Accessibility permission is inherited from Terminal.
 When running as .app, grant permission to `RazerControl.app` in System Settings.
+
+If the app reports HID access denied (`0xE00002E2`, `kIOReturnNotPermitted`), a device interface may be restricted by macOS. Check **System Settings > Privacy & Security > Input Monitoring** for the app, or for the launcher (such as Terminal or your IDE) if you use `swift run`. Input Monitoring is separate from Accessibility; enabling Accessibility alone may not resolve HID access. Quit and reopen the same app or launcher after changing permissions, and select **Rescan** from the device menu. No sudo is needed. A device being listed does not by itself prove that feature reports can be sent.
 
 ## Architecture
 

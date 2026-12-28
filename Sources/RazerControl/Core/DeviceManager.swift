@@ -158,8 +158,7 @@ class DeviceManager: ObservableObject {
     // MARK: - Scanning
 
     func startScanning() {
-        isScanning = true
-        hidManager.start()
+        isScanning = hidManager.start()
     }
 
     func stopScanning() {
