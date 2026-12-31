@@ -13,4 +13,4 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - Lighting tab with 7 effects, color picker, device-aware preview (keyboard/mouse)
 - Key mapper sheet with action types (keystroke, shortcut, app launch, media, macro, disable)
 - Test input field for verifying key mappings
-- DPI settings with presets and Focus Pro 35K sensor support (up to 35000 DPI)
+- DPI settings UI with presets (hardware DPI reads and writes are not implemented)
