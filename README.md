@@ -25,7 +25,7 @@ Razer Synapse for Mac only supports Apple Silicon. This app fills the gap using 
 - **Multiple Layouts** — QWERTY (US), QWERTZ (DE/CH), AZERTY (FR) keyboard layouts.
 - **Persistent Mappings** — All key and mouse mappings saved to disk, auto-restored on launch.
 - **No Root Required** — Uses IOKit HID Manager, no kernel extensions or sudo needed.
-- **39 Devices** — Device database with keyboards, mice, and accessories.
+- **Device Identification** — Database of USB product IDs for keyboards, mice, and accessories. An entry does not imply support for all features or transports.
 - **Auto-Detection** — Devices detected automatically via USB hotplug monitoring.
 
 ### Known Limitations
@@ -36,6 +36,7 @@ Razer Synapse for Mac only supports Apple Silicon. This app fills the gap using 
 | Switch desktop on MacBook display | Not working | SkyLight API only works on external monitors in multi-monitor setups. Same limitation as yabai. |
 | Ctrl+Right/Left (Mission Control) | Not injectable | macOS blocks synthetic keyboard events for Mission Control. Needs DriverKit. |
 | Mouse RGB | Not supported | Pro Click V2 Vertical rejects most LED commands. |
+| Mouse DPI | Not implemented | Sliders and presets currently change UI state only; hardware DPI is not read or written. |
 | .app bundle key remapping | Requires re-grant | Ad-hoc signed .app changes identity each build. Use `swift run` for development. |
 
 ## Supported Devices
@@ -44,7 +45,7 @@ Primary test devices (hardware-verified):
 - **Razer BlackWidow V4 Pro** — RGB ✅, key remap ✅, firmware query ✅
 - **Razer Pro Click V2 Vertical Edition** — button remap ✅, desktop switching ✅
 
-See [device database](Sources/RazerControl/Core/DeviceDB/) for all 39 supported devices.
+See the [device database](Sources/RazerControl/Core/DeviceDB/) for recognized product IDs and hardware specifications. Entries for the DeathAdder V2 X HyperSpeed and Basilisk V3 X HyperSpeed are for device identification; hardware DPI controls and Bluetooth support are not validated for these models.
 
 ## Requirements
 
@@ -57,8 +58,8 @@ See [device database](Sources/RazerControl/Core/DeviceDB/) for all 39 supported 
 ### From source (recommended for development)
 
 ```bash
-git clone https://github.com/YOUR_USERNAME/RazerControl.git
-cd RazerControl
+git clone https://github.com/scka-de/razer-macos-control.git
+cd razer-macos-control
 swift build
 swift run RazerControl
 ```
@@ -105,7 +106,7 @@ See `swift Scripts/diagnose.swift --help` for details.
 | RGB Lighting | No Accessibility required | Operating system and device HID access restrictions may still apply |
 | Device Detection | Usually none | See HID access-denied troubleshooting below |
 | Key/Mouse Remapping | Accessibility | System Settings > Privacy > Accessibility |
-| DPI Settings | None | Works immediately |
+| DPI Settings | Not applicable | Hardware DPI reading and writing are not implemented. |
 
 When running via `swift run`, Accessibility permission is inherited from Terminal.
 When running as .app, grant permission to `RazerControl.app` in System Settings.
@@ -120,7 +121,7 @@ Sources/RazerControl/
 ├── Core/
 │   ├── HID/       IOKit device discovery + USB communication
 │   ├── Protocol/  Razer 90-byte USB packet format, CRC, commands
-│   ├── DeviceDB/  Static database of 39 Razer PIDs + capabilities
+│   ├── DeviceDB/  Static database of Razer PIDs + hardware capabilities
 │   └── Permissions/ TCC permission checking
 ├── Features/
 │   ├── KeyMapping/ CGEventTap key/mouse remapping + SpaceSwitcher
@@ -150,7 +151,7 @@ Works on external monitors. Does not work on MacBook builtin display in multi-mo
 ## Tests
 
 ```bash
-swift test  # 43 unit tests
+swift test
 ```
 
 ## License
